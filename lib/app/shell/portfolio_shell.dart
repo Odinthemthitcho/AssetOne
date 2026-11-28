@@ -9,6 +9,8 @@ import '../../features/overview/auxiliary_pages.dart';
 import '../../features/portfolio/data/portfolio_store.dart';
 import '../../features/portfolio/domain/portfolio_models.dart';
 import '../../features/portfolio/presentation/portfolio_category_page.dart';
+import '../../features/assets/domain/entities/asset_summary.dart';
+import '../../features/assets/presentation/controllers/assets_controller.dart';
 import '../../features/portfolio/presentation/portfolio_form_page.dart';
 
 class PortfolioShell extends StatefulWidget {
@@ -18,11 +20,14 @@ class PortfolioShell extends StatefulWidget {
     required this.demo,
     required this.onSignOut,
     super.key,
+    this.assetsController,
   });
+
   final PortfolioStore store;
   final LocalProfile profile;
   final bool demo;
   final VoidCallback onSignOut;
+  final AssetsController? assetsController;
 
   @override
   State<PortfolioShell> createState() => _PortfolioShellState();
@@ -109,6 +114,7 @@ class _PortfolioShellState extends State<PortfolioShell> {
               _Dashboard(
                 store: _store,
                 demo: widget.demo,
+                assetsController: widget.assetsController,
                 onAccounts: _openAccounts,
                 onCategory: _showCategory,
                 onActivity: () => setState(() => _index = 2),
@@ -205,6 +211,7 @@ const _chartColors = [
   Color(0xffb09ae7),
   Color(0xfff2c37b),
   Color(0xffe89086),
+  Color(0xff83c5be),
 ];
 
 IconData _kindIcon(AssetKind kind) => switch (kind) {
@@ -231,22 +238,70 @@ class _Dashboard extends StatelessWidget {
     required this.onAccounts,
     required this.onCategory,
     required this.onActivity,
+    this.assetsController,
   });
+
   final PortfolioStore store;
   final bool demo;
+  final AssetsController? assetsController;
   final VoidCallback onAccounts;
   final ValueChanged<AssetKind> onCategory;
   final VoidCallback onActivity;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: store,
+    listenable: Listenable.merge([
+      store,
+      if (assetsController != null) assetsController!,
+    ]),
     builder: (context, child) {
       final totals = store.totals;
       final hidden = store.balanceHidden;
       final history = store.history;
+
       String money(int amount) =>
           hidden ? '••••••' : PortfolioAmounts.formatVnd(amount);
+
+      // Chỉ loại trùng khi hai nguồn thực sự dùng cùng ID.
+      // Không so sánh theo tên vì hai tài sản khác nhau có thể trùng tên.
+      final localRecordIds = <String>{
+        for (final position in store.positions) position.id,
+        for (final account in store.accounts) account.id,
+      };
+
+      // Bỏ bản ghi demo và ID đã có trong danh mục cục bộ.
+      final serverAssetsForDisplay = !demo && assetsController != null
+          ? assetsController!.items
+                .where(
+                  (asset) =>
+                      !asset.isDemo && !localRecordIds.contains(asset.id),
+                )
+                .toList(growable: false)
+          : const <AssetSummary>[];
+
+      // Chỉ cộng VND; không tự quy đổi ngoại tệ khi chưa có tỷ giá.
+      final serverAssets = serverAssetsForDisplay
+          .where(
+            (asset) => asset.currencyCode.trim().toUpperCase() == 'VND',
+          )
+          .toList(growable: false);
+
+      final serverAssetsTotal = serverAssets.fold<_ExactVndAmount>(
+        _ExactVndAmount.zero,
+        (sum, asset) {
+          final amount = _ExactVndAmount.tryParse(asset.value);
+          return amount == null ? sum : sum + amount;
+        },
+      );
+
+      final combinedAssets =
+          _ExactVndAmount.fromInt(totals.assets) + serverAssetsTotal;
+      final combinedNetWorth =
+          combinedAssets - _ExactVndAmount.fromInt(totals.debts);
+
+      String moneyExact(_ExactVndAmount amount) =>
+          hidden ? '••••••' : amount.formatVnd();
+
       final now = DateTime.now();
       final month = store.activity.where(
         (entry) =>
@@ -260,16 +315,28 @@ class _Dashboard extends StatelessWidget {
       final expense = month
           .where((e) => e.cashDelta < 0)
           .fold<int>(0, (sum, e) => sum - e.cashDelta);
-      final allocation = <(String, int)>[
+
+      final allocation = <(String, _ExactVndAmount)>[
         for (final (index, group) in _groups.indexed.take(6))
           (
             group.$1,
-            group.$2.fold<int>(
-              index == 1 ? totals.cash : 0,
-              (sum, kind) => sum + (totals.byKind[kind] ?? 0),
+            _ExactVndAmount.fromInt(
+              group.$2.fold<int>(
+                index == 1 ? totals.cash : 0,
+                (sum, kind) => sum + (totals.byKind[kind] ?? 0),
+              ),
             ),
           ),
       ];
+      if (serverAssetsTotal.isPositive) {
+        allocation.add(('Tài sản từ máy chủ', serverAssetsTotal));
+      }
+
+      final hasUnconvertedCurrency = !demo &&
+          serverAssetsForDisplay.any(
+            (asset) => asset.currencyCode.trim().toUpperCase() != 'VND',
+          );
+
       Future<void> toggle() async {
         try {
           await store.setBalanceHidden(!hidden);
@@ -321,7 +388,7 @@ class _Dashboard extends StatelessWidget {
             ],
           ),
           Text(
-            money(totals.netWorth),
+            moneyExact(combinedNetWorth),
             style: Theme.of(context).textTheme.headlineMedium?.copyWith(
               color: AppColors.accent,
               fontWeight: FontWeight.w700,
@@ -332,25 +399,53 @@ class _Dashboard extends StatelessWidget {
             spacing: 20,
             runSpacing: 8,
             children: [
-              _line('Tổng tài sản', money(totals.assets)),
+              _line('Tổng tài sản', moneyExact(combinedAssets)),
               _line('Dư nợ', money(totals.debts)),
             ],
           ),
+          if (!demo && assetsController != null)
+            const Padding(
+              padding: EdgeInsets.only(top: 6, bottom: 10),
+              child: Text(
+                'Tổng tài sản gồm dữ liệu cục bộ và tài sản VND từ API; dư nợ hiện chỉ lấy từ dữ liệu cục bộ.',
+                style: TextStyle(
+                  color: AppColors.mutedForeground,
+                  fontSize: 11,
+                ),
+              ),
+            ),
           const SizedBox(height: 16),
+          if (!demo && assetsController != null)
+            _serverAssetsPanel(
+              context,
+              hidden: hidden,
+              items: serverAssetsForDisplay,
+            ),
+          if (hasUnconvertedCurrency)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text(
+                'Tài sản ngoại tệ được hiển thị riêng và chưa cộng vào tổng tài sản vì chưa có tỷ giá quy đổi.',
+                style: TextStyle(
+                  color: AppColors.mutedForeground,
+                  fontSize: 11,
+                ),
+              ),
+            ),
           _panel(context, 'Phân bổ danh mục', [
-            if (totals.assets > 0 && !hidden) ...[
+            if (combinedAssets.isPositive && !hidden) ...[
               Center(
                 child: SizedBox.square(
                   dimension: 132,
                   child: CustomPaint(
                     painter: _AllocationChart(
                       allocation
-                          .map((item) => item.$2 / totals.assets)
+                          .map((item) => item.$2.ratioOf(combinedAssets))
                           .toList(),
                     ),
                     child: Center(
                       child: Text(
-                        '${allocation.where((item) => item.$2 > 0).length}\nnhóm',
+                        '${allocation.where((item) => item.$2.isPositive).length}\nnhóm',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           fontWeight: FontWeight.w700,
@@ -363,7 +458,7 @@ class _Dashboard extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               for (final (index, item) in allocation.indexed)
-                if (item.$2 > 0)
+                if (item.$2.isPositive)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Row(
@@ -372,7 +467,7 @@ class _Dashboard extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(child: Text(item.$1)),
                         Text(
-                          '${(item.$2 * 100 / totals.assets).toStringAsFixed(1)}%',
+                          '${(item.$2.ratioOf(combinedAssets) * 100).toStringAsFixed(1)}%',
                         ),
                       ],
                     ),
@@ -472,6 +567,93 @@ class _Dashboard extends StatelessWidget {
       );
     },
   );
+
+  Widget _serverAssetsPanel(
+    BuildContext context, {
+    required bool hidden,
+    required List<AssetSummary> items,
+  }) {
+    final controller = assetsController!;
+    final content = <Widget>[];
+
+    if (controller.isLoading && items.isEmpty) {
+      content.add(
+        const Padding(
+          padding: EdgeInsets.all(16),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+      );
+    } else if (controller.failure != null && items.isEmpty) {
+      content.add(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(controller.failure!.message),
+            TextButton.icon(
+              onPressed: controller.isLoading
+                  ? null
+                  : () => controller.load(),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Thử tải lại'),
+            ),
+          ],
+        ),
+      );
+    } else if (items.isEmpty) {
+      content.add(const Text('Chưa có tài sản nào trên máy chủ.'));
+    } else {
+      for (final asset in items) {
+        final exactValue = _ExactVndAmount.tryParse(asset.value);
+        final formattedValue = exactValue?.formatNumber() ?? asset.value;
+        content.add(
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(
+              Icons.account_balance_wallet_outlined,
+              color: AppColors.accent,
+            ),
+            title: Text(
+              asset.name,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            subtitle: Text(asset.assetTypeCode),
+            trailing: Text(
+              hidden ? '••••••' : '$formattedValue ${asset.currencyCode}',
+              textAlign: TextAlign.end,
+              style: const TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+          ),
+        );
+      }
+    }
+
+    if (controller.isLoading && items.isNotEmpty) {
+      content.add(const LinearProgressIndicator());
+    }
+
+    if (controller.failure != null && items.isNotEmpty) {
+      content.add(
+        Text(
+          controller.failure!.message,
+          style: const TextStyle(color: AppColors.mutedForeground),
+        ),
+      );
+    }
+
+    return _panel(
+      context,
+      'Tài sản từ máy chủ',
+      content,
+      action: IconButton(
+        tooltip: 'Làm mới tài sản',
+        onPressed: controller.isLoading ? null : () => controller.load(),
+        icon: const Icon(Icons.refresh),
+      ),
+    );
+  }
 
   Widget _line(String label, String value) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
@@ -615,4 +797,92 @@ class _NetWorthChart extends CustomPainter {
   @override
   bool shouldRepaint(_NetWorthChart oldDelegate) =>
       oldDelegate.history != history;
+}
+
+
+/// Exact decimal arithmetic for API-backed VND values.
+/// BigInt is used for every money operation; double is used only for chart ratios.
+final class _ExactVndAmount {
+  const _ExactVndAmount._(this.coefficient, this.scale);
+
+  static final zero = _ExactVndAmount._(BigInt.zero, 0);
+  static final _decimalPattern = RegExp(r'^(0|[1-9]\d*)(?:\.(\d+))?$');
+
+  final BigInt coefficient;
+  final int scale;
+
+  factory _ExactVndAmount.fromInt(int value) =>
+      _ExactVndAmount._(BigInt.from(value), 0);
+
+  static _ExactVndAmount? tryParse(String value) {
+    final match = _decimalPattern.firstMatch(value);
+    if (match == null) return null;
+
+    final fraction = match.group(2) ?? '';
+    if (fraction.length > 18) return null;
+
+    return _ExactVndAmount._(
+      BigInt.parse('${match.group(1)}$fraction'),
+      fraction.length,
+    );
+  }
+
+  static BigInt _pow10(int exponent) => BigInt.from(10).pow(exponent);
+
+  _ExactVndAmount operator +(_ExactVndAmount other) {
+    final targetScale = scale > other.scale ? scale : other.scale;
+    return _ExactVndAmount._(
+      coefficient * _pow10(targetScale - scale) +
+          other.coefficient * _pow10(targetScale - other.scale),
+      targetScale,
+    );
+  }
+
+  _ExactVndAmount operator -(_ExactVndAmount other) {
+    final targetScale = scale > other.scale ? scale : other.scale;
+    return _ExactVndAmount._(
+      coefficient * _pow10(targetScale - scale) -
+          other.coefficient * _pow10(targetScale - other.scale),
+      targetScale,
+    );
+  }
+
+  bool get isPositive => coefficient > BigInt.zero;
+
+  double ratioOf(_ExactVndAmount total) {
+    if (total.coefficient <= BigInt.zero) return 0;
+
+    final targetScale = scale > total.scale ? scale : total.scale;
+    final numerator =
+        coefficient * _pow10(targetScale - scale) * BigInt.from(100000000);
+    final denominator =
+        total.coefficient * _pow10(targetScale - total.scale);
+    if (denominator == BigInt.zero) return 0;
+
+    final scaledRatio = numerator ~/ denominator;
+    return scaledRatio.toDouble() / 100000000;
+  }
+
+  String formatNumber() {
+    final negative = coefficient.isNegative;
+    final digits = coefficient.abs().toString().padLeft(scale + 1, '0');
+    final integerPart = scale == 0
+        ? digits
+        : digits.substring(0, digits.length - scale);
+    final fractionPart = scale == 0
+        ? ''
+        : digits
+            .substring(digits.length - scale)
+            .replaceFirst(RegExp(r'0+$'), '');
+
+    final groupedInteger = integerPart.replaceAllMapped(
+      RegExp(r'\B(?=(\d{3})+(?!\d))'),
+      (_) => '.',
+    );
+    final sign = negative ? '-' : '';
+    return '$sign$groupedInteger'
+        '${fractionPart.isEmpty ? '' : ',$fractionPart'}';
+  }
+
+  String formatVnd() => '${formatNumber()} đ';
 }
