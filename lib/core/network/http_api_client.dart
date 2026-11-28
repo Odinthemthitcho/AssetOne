@@ -19,6 +19,8 @@ class HttpApiClient implements ApiClient {
 
     final uri = Uri.parse(ApiConfig.baseUrl).resolve(normalizedPath);
 
+    developer.log('Request URL: $uri', name: 'AssetOne API');
+
     if (query == null || query.isEmpty) {
       return uri;
     }
