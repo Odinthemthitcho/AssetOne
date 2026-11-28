@@ -1,6 +1,6 @@
+
 import 'dart:async';
 import 'dart:convert';
-import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -9,49 +9,59 @@ import 'api_client.dart';
 import 'api_config.dart';
 import 'api_exception.dart';
 
+typedef AccessTokenProvider = Future<String?> Function();
+typedef UnauthorizedHandler = Future<void> Function();
+
 class HttpApiClient implements ApiClient {
-  HttpApiClient({http.Client? client}) : _client = client ?? http.Client();
+  HttpApiClient({
+    http.Client? client,
+    AccessTokenProvider? accessTokenProvider,
+    UnauthorizedHandler? onUnauthorized,
+  })  : _client = client ?? http.Client(),
+        _accessTokenProvider = accessTokenProvider,
+        _onUnauthorized = onUnauthorized;
 
   final http.Client _client;
+  final AccessTokenProvider? _accessTokenProvider;
+  final UnauthorizedHandler? _onUnauthorized;
 
   Uri _buildUri(String path, [Map<String, String>? query]) {
-    final normalizedPath = path.startsWith('/') ? path.substring(1) : path;
+    final normalizedPath =
+        path.startsWith('/') ? path.substring(1) : path;
 
     final uri = Uri.parse(ApiConfig.baseUrl).resolve(normalizedPath);
 
-    developer.log('Request URL: $uri', name: 'AssetOne API');
-
-    if (query == null || query.isEmpty) {
-      return uri;
-    }
-
-    return uri.replace(queryParameters: query);
+    return query == null || query.isEmpty
+        ? uri
+        : uri.replace(queryParameters: query);
   }
 
   Map<String, String> get _headers => {
-    'Accept': 'application/json',
-    'Content-Type': 'application/json',
-  };
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+      };
 
   Future<Map<String, Object?>> _send(
-    Future<http.Response> Function() request,
-  ) async {
+    Future<http.Response> Function(Map<String, String>) request, {
+    bool requiresAuth = false,
+  }) async {
     try {
-      final response = await request().timeout(ApiConfig.receiveTimeout);
+      final token = requiresAuth
+          ? await _accessTokenProvider?.call()
+          : null;
+
+      final headers = <String, String>{..._headers};
+
+      if (token != null && token.trim().isNotEmpty) {
+        headers['Authorization'] = 'Bearer ${token.trim()}';
+      }
+
+      final response =
+          await request(headers).timeout(ApiConfig.receiveTimeout);
 
       final rawBody = response.body;
-      final contentType = response.headers['content-type'] ?? 'unknown';
-
-      // Diagnostic: do not print access tokens or passwords.
-      final preview = rawBody.replaceAll(RegExp(r'\s+'), ' ');
-
-      developer.log(
-        '[AssetOne API] HTTP ${response.statusCode}'
-        ' | Content-Type: $contentType'
-        ' | Body length: ${rawBody.length}'
-        ' | Preview: ${preview.length > 100 ? preview.substring(0, 100) : preview}',
-        name: 'AssetOne API',
-      );
+      final contentType =
+          response.headers['content-type'] ?? 'unknown';
 
       Object? body;
 
@@ -68,15 +78,24 @@ class HttpApiClient implements ApiClient {
         }
       }
 
-      // Handle HTTP errors.
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        if (response.statusCode == 401 && requiresAuth) {
+          await _onUnauthorized?.call();
+        }
+
         String message = 'Request failed';
 
         if (body is Map) {
-          message = (body['message'] ?? body['error'] ?? message).toString();
+          message =
+              (body['message'] ?? body['error'] ?? message)
+                  .toString();
         }
 
-        throw ApiException(message, statusCode: response.statusCode);
+        throw ApiException(
+          message,
+          statusCode: response.statusCode,
+        );
       }
 
       if (body == null) {
@@ -98,27 +117,42 @@ class HttpApiClient implements ApiClient {
         'Request timed out. Please check your connection.',
       );
     } on SocketException {
-      throw const ApiException('Cannot connect to AssetOne Backend.');
+      throw const ApiException(
+        'Cannot connect to AssetOne Backend.',
+      );
     } on http.ClientException {
-      throw const ApiException('HTTP client connection failed.');
-    } on FormatException {
-      throw const ApiException('Invalid JSON response from server.');
+      throw const ApiException(
+        'HTTP client connection failed.',
+      );
     }
   }
 
   @override
-  Future<Map<String, Object?>> get(String path, {Map<String, String>? query}) {
-    return _send(() => _client.get(_buildUri(path, query), headers: _headers));
+  Future<Map<String, Object?>> get(
+    String path, {
+    Map<String, String>? query,
+  }) {
+    return _send(
+      (headers) => _client.get(
+        _buildUri(path, query),
+        headers: headers,
+      ),
+      requiresAuth: true,
+    );
   }
 
   @override
-  Future<Map<String, Object?>> post(String path, {Map<String, Object?>? body}) {
+  Future<Map<String, Object?>> post(
+    String path, {
+    Map<String, Object?>? body,
+  }) {
     return _send(
-      () => _client.post(
+      (headers) => _client.post(
         _buildUri(path),
-        headers: _headers,
+        headers: headers,
         body: jsonEncode(body ?? const <String, Object?>{}),
       ),
+      requiresAuth: !path.startsWith('/api/auth/'),
     );
   }
 
@@ -128,17 +162,24 @@ class HttpApiClient implements ApiClient {
     Map<String, Object?>? body,
   }) {
     return _send(
-      () => _client.patch(
+      (headers) => _client.patch(
         _buildUri(path),
-        headers: _headers,
+        headers: headers,
         body: jsonEncode(body ?? const <String, Object?>{}),
       ),
+      requiresAuth: true,
     );
   }
 
   @override
   Future<Map<String, Object?>> delete(String path) {
-    return _send(() => _client.delete(_buildUri(path), headers: _headers));
+    return _send(
+      (headers) => _client.delete(
+        _buildUri(path),
+        headers: headers,
+      ),
+      requiresAuth: true,
+    );
   }
 
   void close() {

@@ -63,7 +63,11 @@ final class ApiAuth {
     required bool remember,
   }) async {
     try {
-      final response = await _api.post(endpoint, body: body);
+      final response = await _api.post(
+  endpoint,
+  body: body,
+  authenticated: false,
+);
 
       final data = response['data'];
       if (data is! Map) {

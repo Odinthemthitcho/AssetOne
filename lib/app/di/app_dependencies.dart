@@ -35,7 +35,10 @@ final class AppDependencies {
   late final PortfolioStore portfolio = PortfolioStore(storage);
 
   // HTTP API - shared Backend connection.
-  late final HttpApiClient _httpApiClient = HttpApiClient();
+  late final HttpApiClient _httpApiClient = HttpApiClient(
+  accessTokenProvider: () => auth.getAccessToken(),
+  onUnauthorized: () => auth.signOut(),
+);
 
   ApiClient get apiClient => _httpApiClient;
 

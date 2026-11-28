@@ -1,0 +1,681 @@
+﻿
+========== lib\core\network\api_client.dart ==========
+
+abstract interface class ApiClient {
+  Future<Map<String, Object?>> get(
+    String path, {
+    Map<String, String>? query,
+    bool authenticated = true,
+  });
+
+  Future<Map<String, Object?>> post(
+    String path, {
+    Map<String, Object?>? body,
+    bool authenticated = true,
+  });
+
+  Future<Map<String, Object?>> patch(
+    String path, {
+    Map<String, Object?>? body,
+    bool authenticated = true,
+  });
+
+  Future<Map<String, Object?>> delete(
+    String path, {
+    bool authenticated = true,
+  });
+}
+
+
+========== lib\core\network\http_api_client.dart ==========
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:http/http.dart' as http;
+
+import 'api_client.dart';
+import 'api_config.dart';
+import 'api_exception.dart';
+
+typedef AccessTokenProvider = Future<String?> Function();
+typedef UnauthorizedHandler = Future<void> Function();
+
+class HttpApiClient implements ApiClient {
+  HttpApiClient({
+    http.Client? client,
+    AccessTokenProvider? accessTokenProvider,
+    UnauthorizedHandler? onUnauthorized,
+  })  : _client = client ?? http.Client(),
+        _accessTokenProvider = accessTokenProvider,
+        _onUnauthorized = onUnauthorized;
+
+  final http.Client _client;
+  final AccessTokenProvider? _accessTokenProvider;
+  final UnauthorizedHandler? _onUnauthorized;
+
+  Uri _buildUri(String path, [Map<String, String>? query]) {
+    final normalizedPath =
+        path.startsWith('/') ? path.substring(1) : path;
+
+    final uri = Uri.parse(ApiConfig.baseUrl).resolve(normalizedPath);
+
+    return query == null || query.isEmpty
+        ? uri
+        : uri.replace(queryParameters: query);
+  }
+
+  Map<String, String> get _headers => {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+      };
+
+  Future<Map<String, Object?>> _send(
+    Future<http.Response> Function(Map<String, String>) request, {
+    bool requiresAuth = false,
+  }) async {
+    try {
+      final token = requiresAuth
+          ? await _accessTokenProvider?.call()
+          : null;
+
+      final headers = <String, String>{..._headers};
+
+      if (token != null && token.trim().isNotEmpty) {
+        headers['Authorization'] = 'Bearer ${token.trim()}';
+      }
+
+      final response =
+          await request(headers).timeout(ApiConfig.receiveTimeout);
+
+      final rawBody = response.body;
+      final contentType =
+          response.headers['content-type'] ?? 'unknown';
+
+      Object? body;
+
+      if (rawBody.trim().isNotEmpty) {
+        try {
+          body = jsonDecode(rawBody);
+        } on FormatException {
+          throw ApiException(
+            'Backend returned non-JSON response. '
+            'HTTP ${response.statusCode}, '
+            'Content-Type: $contentType',
+            statusCode: response.statusCode,
+          );
+        }
+      }
+
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300) {
+        if (response.statusCode == 401 && requiresAuth) {
+          await _onUnauthorized?.call();
+        }
+
+        String message = 'Request failed';
+
+        if (body is Map) {
+          message =
+              (body['message'] ?? body['error'] ?? message)
+                  .toString();
+        }
+
+        throw ApiException(
+          message,
+          statusCode: response.statusCode,
+        );
+      }
+
+      if (body == null) {
+        return <String, Object?>{};
+      }
+
+      if (body is Map) {
+        return Map<String, Object?>.from(body);
+      }
+
+      throw ApiException(
+        'API response must be a JSON object',
+        statusCode: response.statusCode,
+      );
+    } on ApiException {
+      rethrow;
+    } on TimeoutException {
+      throw const ApiException(
+        'Request timed out. Please check your connection.',
+      );
+    } on SocketException {
+      throw const ApiException(
+        'Cannot connect to AssetOne Backend.',
+      );
+    } on http.ClientException {
+      throw const ApiException(
+        'HTTP client connection failed.',
+      );
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>> get(
+    String path, {
+    Map<String, String>? query,
+  }) {
+    return _send(
+      (headers) => _client.get(
+        _buildUri(path, query),
+        headers: headers,
+      ),
+      requiresAuth: true,
+    );
+  }
+
+  @override
+  Future<Map<String, Object?>> post(
+    String path, {
+    Map<String, Object?>? body,
+  }) {
+    return _send(
+      (headers) => _client.post(
+        _buildUri(path),
+        headers: headers,
+        body: jsonEncode(body ?? const <String, Object?>{}),
+      ),
+      requiresAuth: !path.startsWith('/api/auth/'),
+    );
+  }
+
+  @override
+  Future<Map<String, Object?>> patch(
+    String path, {
+    Map<String, Object?>? body,
+  }) {
+    return _send(
+      (headers) => _client.patch(
+        _buildUri(path),
+        headers: headers,
+        body: jsonEncode(body ?? const <String, Object?>{}),
+      ),
+      requiresAuth: true,
+    );
+  }
+
+  @override
+  Future<Map<String, Object?>> delete(String path) {
+    return _send(
+      (headers) => _client.delete(
+        _buildUri(path),
+        headers: headers,
+      ),
+      requiresAuth: true,
+    );
+  }
+
+  void close() {
+    _client.close();
+  }
+}
+
+
+========== lib\core\config\app_config.dart ==========
+/// Public build configuration. Never put database credentials or secrets here.
+final class AppConfig {
+  const AppConfig({
+    required this.environment,
+    required this.useDemoData,
+    this.apiBaseUrl,
+  });
+
+  factory AppConfig.fromEnvironment() {
+    const apiBaseUrl = String.fromEnvironment('API_BASE_URL');
+    return const AppConfig(
+      environment: String.fromEnvironment(
+        'APP_ENV',
+        defaultValue: 'development',
+      ),
+      useDemoData: bool.fromEnvironment('USE_DEMO_DATA', defaultValue: true),
+      apiBaseUrl: apiBaseUrl == '' ? null : apiBaseUrl,
+    );
+  }
+
+  final String environment;
+  final bool useDemoData;
+  final String? apiBaseUrl;
+}
+
+
+========== lib\features\auth\data\api_auth.dart ==========
+
+import 'dart:convert';
+
+import '../../../core/network/api_client.dart';
+import '../../../core/network/api_exception.dart';
+import '../../../core/storage/local_storage.dart';
+import '../../../core/storage/secure_token_storage.dart';
+import 'local_auth.dart';
+
+/// Authentication service using AssetOne Node.js Backend.
+final class ApiAuth {
+  ApiAuth({
+  required ApiClient apiClient,
+  required SecureTokenStorage tokenStorage,
+  required this._profileStorage,
+}) : _api = apiClient,
+     _tokens = tokenStorage;
+
+  final ApiClient _api;
+  final SecureTokenStorage _tokens;
+  final LocalStorage _profileStorage;
+
+  static const String _profileKey = 'auth.api.profile.v1';
+
+  String? _sessionAccessToken;
+
+  /// Register a new account in SQL Server through Backend.
+  Future<LocalProfile> register(
+    String name,
+    String email,
+    String password,
+  ) async {
+    return _authenticate(
+      '/api/auth/register',
+      {
+        'fullName': name.trim(),
+        'email': email.trim().toLowerCase(),
+        'password': password,
+      },
+      remember: true,
+    );
+  }
+
+  /// Sign in through Backend.
+  Future<LocalProfile> signIn(
+    String email,
+    String password, {
+    required bool remember,
+  }) async {
+    return _authenticate(
+      '/api/auth/login',
+      {
+        'email': email.trim().toLowerCase(),
+        'password': password,
+      },
+      remember: remember,
+    );
+  }
+
+  Future<LocalProfile> _authenticate(
+    String endpoint,
+    Map<String, Object?> body, {
+    required bool remember,
+  }) async {
+    try {
+      final response = await _api.post(
+  endpoint,
+  body: body,
+  authenticated: false,
+);
+
+      final data = response['data'];
+      if (data is! Map) {
+        throw const AuthException('Backend trả về dữ liệu không hợp lệ.');
+      }
+
+      final user = data['user'];
+      final token = data['accessToken'];
+
+      if (user is! Map || token is! String || token.isEmpty) {
+        throw const AuthException('Backend không trả về thông tin tài khoản hoặc JWT.');
+      }
+
+      final id = user['userId']?.toString();
+      final name = user['fullName']?.toString();
+      final email = user['email']?.toString();
+
+      if (id == null || name == null || email == null) {
+        throw const AuthException('Thiếu thông tin hồ sơ người dùng.');
+      }
+
+      final profile = LocalProfile(id, name, email);
+
+      _sessionAccessToken = token;
+
+      if (remember) {
+        await _tokens.saveAccessToken(token);
+      } else {
+        await _tokens.deleteAccessToken();
+      }
+
+      await _profileStorage.write(
+        _profileKey,
+        jsonEncode({
+          'id': profile.id,
+          'name': profile.name,
+          'email': profile.email,
+        }),
+      );
+
+      return profile;
+    } on ApiException catch (error) {
+      throw AuthException(error.message);
+    }
+  }
+
+  /// Restore a locally remembered session.
+  Future<LocalProfile?> restore() async {
+    final token = await _tokens.readAccessToken();
+
+    if (token == null || token.isEmpty) {
+      return null;
+    }
+
+    try {
+      final parts = token.split('.');
+      if (parts.length != 3) {
+        throw const FormatException('Invalid JWT');
+      }
+
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
+      );
+
+      if (payload is! Map || payload['exp'] is! num) {
+        throw const FormatException('Invalid JWT claims');
+      }
+
+      final expiration = (payload['exp'] as num).toInt();
+
+      if (expiration <=
+          DateTime.now().millisecondsSinceEpoch ~/ 1000) {
+        await _clearLocalSession();
+        return null;
+      }
+
+      final rawProfile = await _profileStorage.read(_profileKey);
+
+      if (rawProfile == null) {
+        await _clearLocalSession();
+        return null;
+      }
+
+      final profile = jsonDecode(rawProfile);
+
+      if (profile is! Map ||
+          profile['id'] != payload['sub'] ||
+          profile['email'] != payload['email']) {
+        await _clearLocalSession();
+        return null;
+      }
+
+      _sessionAccessToken = token;
+
+      return LocalProfile(
+        profile['id'] as String,
+        profile['name'] as String,
+        profile['email'] as String,
+      );
+    } on FormatException {
+      await _clearLocalSession();
+      return null;
+    }
+  }
+
+  /// Get the current access token for authenticated API requests.
+  Future<String?> getAccessToken() async {
+    return _sessionAccessToken ?? await _tokens.readAccessToken();
+  }
+
+  /// Sign out locally and remove the stored JWT.
+  Future<void> signOut() async {
+    await _clearLocalSession();
+  }
+
+  Future<void> _clearLocalSession() async {
+    _sessionAccessToken = null;
+    await _tokens.deleteAccessToken();
+    await _profileStorage.write(_profileKey, '');
+  }
+
+  /// Password reset is not implemented by the current Backend yet.
+  Future<ResetChallenge> requestReset(String email) async {
+    throw const AuthException(
+      'Chức năng quên mật khẩu chưa được kết nối máy chủ.',
+    );
+  }
+
+  void verify(ResetChallenge reset, String code) {
+    throw const AuthException(
+      'Chức năng xác nhận mã chưa được hỗ trợ.',
+    );
+  }
+
+  Future<void> resetPassword(
+    ResetChallenge reset,
+    String password,
+  ) async {
+    throw const AuthException(
+      'Chức năng đặt lại mật khẩu chưa được hỗ trợ.',
+    );
+  }
+}
+
+
+========== lib\app\di\app_dependencies.dart ==========
+
+import '../../core/config/app_config.dart';
+import '../../core/storage/local_storage.dart';
+import '../../core/storage/secure_token_storage.dart';
+import '../../core/network/api_client.dart';
+import '../../core/network/http_api_client.dart';
+
+import '../../features/auth/data/api_auth.dart';
+import '../../features/assets/data/repositories/demo_assets_repository.dart';
+import '../../features/assets/data/repositories/unconfigured_assets_repository.dart';
+import '../../features/assets/domain/repositories/assets_repository.dart';
+import '../../features/assets/domain/usecases/get_assets.dart';
+import '../../features/assets/presentation/controllers/assets_controller.dart';
+import '../../features/portfolio/data/portfolio_store.dart';
+
+/// Composition root: choose implementations outside widgets and domain.
+final class AppDependencies {
+  AppDependencies(this.config, {LocalStorage? storage})
+      : storage = storage ?? createLocalStorage();
+
+  final AppConfig config;
+  final LocalStorage storage;
+
+  // Secure storage for JWT.
+  late final SecureTokenStorage tokenStorage = SecureTokenStorage();
+
+  // Authentication through Node.js Backend.
+  late final ApiAuth auth = ApiAuth(
+    apiClient: apiClient,
+    tokenStorage: tokenStorage,
+    profileStorage: storage,
+  );
+
+  // Portfolio - existing implementation.
+  late final PortfolioStore portfolio = PortfolioStore(storage);
+
+  // HTTP API - shared Backend connection.
+  late final HttpApiClient _httpApiClient = HttpApiClient(
+  accessTokenProvider: () => auth.getAccessToken(),
+  onUnauthorized: () => auth.signOut(),
+);
+
+  ApiClient get apiClient => _httpApiClient;
+
+  // Check Node.js Backend.
+  Future<Map<String, Object?>> checkBackend() {
+    return apiClient.get('/api/health');
+  }
+
+  // Check SQL Server through Node.js Backend.
+  Future<Map<String, Object?>> checkDatabase() {
+    return apiClient.get('/api/test-db');
+  }
+
+  // Existing Assets configuration - preserve current behavior.
+  late final AssetsRepository assetsRepository = config.useDemoData
+      ? DemoAssetsRepository()
+      : UnconfiguredAssetsRepository();
+
+  AssetsController createAssetsController() =>
+      AssetsController(GetAssets(assetsRepository));
+
+  void dispose() {
+    _httpApiClient.close();
+  }
+}
+
+
+========== lib\app\shell\asset_one_root.dart ==========
+import 'package:flutter/material.dart';
+
+import '../../features/auth/data/local_auth.dart';
+import '../../features/auth/presentation/pages/access_flow.dart';
+import '../di/app_dependencies.dart';
+import 'portfolio_shell.dart';
+
+class AssetOneRoot extends StatefulWidget {
+  const AssetOneRoot({required this.dependencies, super.key});
+  final AppDependencies dependencies;
+
+  @override
+  State<AssetOneRoot> createState() => _AssetOneRootState();
+}
+
+class _AssetOneRootState extends State<AssetOneRoot> {
+  static const _introKey = 'intro.v1';
+  LocalProfile? _profile;
+  bool _loading = true;
+  bool _seenIntro = false;
+  String? _error;
+  AppDependencies get _deps => widget.dependencies;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  Future<void> _start() async {
+    await _perform(() async {
+      final seen = await _deps.storage.read(_introKey) == 'seen';
+      final restored = await _deps.auth.restore();
+      if (restored != null) await _deps.portfolio.open(restored.id);
+      if (!mounted) return;
+      setState(() {
+        _seenIntro = seen;
+        _profile = restored;
+      });
+    });
+  }
+
+ 
+Future<void> _perform(Future<void> Function() action) async {
+  setState(() {
+    _loading = true;
+    _error = null;
+  });
+
+  try {
+    await action();
+  } catch (error, stackTrace) {
+    debugPrint('========== ASSETONE ERROR ==========');
+    debugPrint('Error: $error');
+    debugPrintStack(stackTrace: stackTrace);
+
+    if (mounted) {
+      setState(() => _error =
+          'Không thể mở hoặc lưu dữ liệu AssetOne.');
+    }
+  } finally {
+    if (mounted) setState(() => _loading = false);
+  }
+}
+
+  Future<void> _finishIntro() => _perform(() async {
+    await _deps.storage.write(_introKey, 'seen');
+    if (mounted) setState(() => _seenIntro = true);
+  });
+
+  Future<void> _enter(LocalProfile profile) => _perform(() async {
+    await _deps.portfolio.open(
+      profile.isGuest && !_deps.config.useDemoData ? 'guest-local' : profile.id,
+      seedDemo: profile.isGuest && _deps.config.useDemoData,
+    );
+    if (mounted) setState(() => _profile = profile);
+  });
+
+  Future<void> _openAccess(AccessMode mode) async {
+    final profile = await Navigator.of(context).push<LocalProfile>(
+      MaterialPageRoute(
+        builder: (_) => AssetOneAccessPage(auth: _deps.auth, initialMode: mode),
+      ),
+    );
+    if (profile != null && mounted) await _enter(profile);
+  }
+
+  Future<void> _signOut() => _perform(() async {
+    await _deps.auth.signOut();
+    _deps.portfolio.close();
+    if (mounted) setState(() => _profile = null);
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) return const Scaffold(body: Center(child: Brand()));
+    if (_error case final error?) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Brand(),
+                const SizedBox(height: 24),
+                Text(error, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(onPressed: _start, child: const Text('Thử lại')),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    if (_profile case final profile?) {
+      return PortfolioShell(
+        key: ValueKey(profile.id),
+        store: _deps.portfolio,
+        profile: profile,
+        demo: _deps.portfolio.isDemo,
+        onSignOut: _signOut,
+      );
+    }
+    return _seenIntro
+        ? AssetOneWelcome(
+            onLogin: () => _openAccess(AccessMode.login),
+            onRegister: () => _openAccess(AccessMode.register),
+            onExplore: () => _enter(LocalProfile.guest),
+          )
+        : AssetOneIntro(onFinish: _finishIntro);
+  }
+}
+
+
+========== lib\bootstrap.dart ==========
+import 'package:flutter/widgets.dart';
+
+import 'app/app.dart';
+import 'app/di/app_dependencies.dart';
+import 'core/config/app_config.dart';
+
+void bootstrap({AppConfig? config}) {
+  WidgetsFlutterBinding.ensureInitialized();
+  final dependencies = AppDependencies(config ?? AppConfig.fromEnvironment());
+  runApp(AssetOneApp(dependencies: dependencies));
+}
+
