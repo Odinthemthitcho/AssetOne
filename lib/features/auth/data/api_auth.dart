@@ -1,4 +1,3 @@
-
 import 'dart:convert';
 
 import '../../../core/network/api_client.dart';
@@ -10,11 +9,11 @@ import 'local_auth.dart';
 /// Authentication service using AssetOne Node.js Backend.
 final class ApiAuth {
   ApiAuth({
-  required ApiClient apiClient,
-  required SecureTokenStorage tokenStorage,
-  required this._profileStorage,
-}) : _api = apiClient,
-     _tokens = tokenStorage;
+    required ApiClient apiClient,
+    required SecureTokenStorage tokenStorage,
+    required this._profileStorage,
+  }) : _api = apiClient,
+       _tokens = tokenStorage;
 
   final ApiClient _api;
   final SecureTokenStorage _tokens;
@@ -30,31 +29,24 @@ final class ApiAuth {
     String email,
     String password,
   ) async {
-    return _authenticate(
-      '/api/auth/register',
-      {
-        'fullName': name.trim(),
-        'email': email.trim().toLowerCase(),
-        'password': password,
-      },
-      remember: true,
-    );
+    return _authenticate('/api/auth/register', {
+      'fullName': name.trim(),
+      'email': email.trim().toLowerCase(),
+      'password': password,
+    }, remember: true);
   }
 
   /// Sign in through Backend.
+
   Future<LocalProfile> signIn(
     String email,
     String password, {
     required bool remember,
   }) async {
-    return _authenticate(
-      '/api/auth/login',
-      {
-        'email': email.trim().toLowerCase(),
-        'password': password,
-      },
-      remember: remember,
-    );
+    return _authenticate('/api/auth/login', {
+      'email': email.trim().toLowerCase(),
+      'password': password,
+    }, remember: remember);
   }
 
   Future<LocalProfile> _authenticate(
@@ -63,11 +55,7 @@ final class ApiAuth {
     required bool remember,
   }) async {
     try {
-      final response = await _api.post(
-  endpoint,
-  body: body,
-  authenticated: false,
-);
+      final response = await _api.post(endpoint, body: body);
 
       final data = response['data'];
       if (data is! Map) {
@@ -78,7 +66,9 @@ final class ApiAuth {
       final token = data['accessToken'];
 
       if (user is! Map || token is! String || token.isEmpty) {
-        throw const AuthException('Backend không trả về thông tin tài khoản hoặc JWT.');
+        throw const AuthException(
+          'Backend không trả về thông tin tài khoản hoặc JWT.',
+        );
       }
 
       final id = user['userId']?.toString();
@@ -138,8 +128,7 @@ final class ApiAuth {
 
       final expiration = (payload['exp'] as num).toInt();
 
-      if (expiration <=
-          DateTime.now().millisecondsSinceEpoch ~/ 1000) {
+      if (expiration <= DateTime.now().millisecondsSinceEpoch ~/ 1000) {
         await _clearLocalSession();
         return null;
       }
@@ -197,17 +186,10 @@ final class ApiAuth {
   }
 
   void verify(ResetChallenge reset, String code) {
-    throw const AuthException(
-      'Chức năng xác nhận mã chưa được hỗ trợ.',
-    );
+    throw const AuthException('Chức năng xác nhận mã chưa được hỗ trợ.');
   }
 
-  Future<void> resetPassword(
-    ResetChallenge reset,
-    String password,
-  ) async {
-    throw const AuthException(
-      'Chức năng đặt lại mật khẩu chưa được hỗ trợ.',
-    );
+  Future<void> resetPassword(ResetChallenge reset, String password) async {
+    throw const AuthException('Chức năng đặt lại mật khẩu chưa được hỗ trợ.');
   }
 }
