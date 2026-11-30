@@ -1,6 +1,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -15,53 +16,73 @@ typedef UnauthorizedHandler = Future<void> Function();
 class HttpApiClient implements ApiClient {
   HttpApiClient({
     http.Client? client,
-    AccessTokenProvider? accessTokenProvider,
-    UnauthorizedHandler? onUnauthorized,
-  })  : _client = client ?? http.Client(),
-        _accessTokenProvider = accessTokenProvider,
-        _onUnauthorized = onUnauthorized;
+    this._accessTokenProvider,
+    this._onUnauthorized,
+  }) : _client = client ?? http.Client();
 
   final http.Client _client;
   final AccessTokenProvider? _accessTokenProvider;
   final UnauthorizedHandler? _onUnauthorized;
 
+  /// Build API URL.
   Uri _buildUri(String path, [Map<String, String>? query]) {
     final normalizedPath =
         path.startsWith('/') ? path.substring(1) : path;
 
     final uri = Uri.parse(ApiConfig.baseUrl).resolve(normalizedPath);
 
-    return query == null || query.isEmpty
-        ? uri
-        : uri.replace(queryParameters: query);
+    if (query == null || query.isEmpty) {
+      return uri;
+    }
+
+    return uri.replace(queryParameters: query);
   }
 
-  Map<String, String> get _headers => {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-      };
-
-  Future<Map<String, Object?>> _send(
-    Future<http.Response> Function(Map<String, String>) request, {
-    bool requiresAuth = false,
+  /// Build request headers and attach JWT when required.
+  Future<Map<String, String>> _buildHeaders({
+    required bool authenticated,
   }) async {
-    try {
-      final token = requiresAuth
-          ? await _accessTokenProvider?.call()
-          : null;
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+    };
 
-      final headers = <String, String>{..._headers};
+    if (authenticated && _accessTokenProvider != null) {
+      final token = await _accessTokenProvider();
 
       if (token != null && token.trim().isNotEmpty) {
         headers['Authorization'] = 'Bearer ${token.trim()}';
       }
+    }
 
-      final response =
-          await request(headers).timeout(ApiConfig.receiveTimeout);
+    return headers;
+  }
+
+  /// Send HTTP request and handle response.
+  Future<Map<String, Object?>> _send(
+    Future<http.Response> Function(Map<String, String> headers) request, {
+    required bool authenticated,
+  }) async {
+    try {
+      final headers = await _buildHeaders(
+        authenticated: authenticated,
+      );
+
+      final response = await request(headers).timeout(
+        ApiConfig.receiveTimeout,
+      );
 
       final rawBody = response.body;
       final contentType =
           response.headers['content-type'] ?? 'unknown';
+
+      // Never log response bodies because login responses contain JWT.
+      developer.log(
+        'HTTP ${response.statusCode}'
+        ' | Content-Type: $contentType'
+        ' | Body length: ${rawBody.length}',
+        name: 'AssetOne API',
+      );
 
       Object? body;
 
@@ -71,17 +92,26 @@ class HttpApiClient implements ApiClient {
         } on FormatException {
           throw ApiException(
             'Backend returned non-JSON response. '
-            'HTTP ${response.statusCode}, '
-            'Content-Type: $contentType',
+            'HTTP ${response.statusCode}',
             statusCode: response.statusCode,
           );
         }
       }
 
+      // Handle HTTP errors.
       if (response.statusCode < 200 ||
           response.statusCode >= 300) {
-        if (response.statusCode == 401 && requiresAuth) {
-          await _onUnauthorized?.call();
+        if (response.statusCode == 401 && authenticated) {
+          try {
+            await _onUnauthorized?.call();
+          } catch (error, stackTrace) {
+            developer.log(
+              'Failed to clear unauthorized session',
+              error: error,
+              stackTrace: stackTrace,
+              name: 'AssetOne API',
+            );
+          }
         }
 
         String message = 'Request failed';
@@ -124,6 +154,10 @@ class HttpApiClient implements ApiClient {
       throw const ApiException(
         'HTTP client connection failed.',
       );
+    } on FormatException {
+      throw const ApiException(
+        'Invalid JSON response from server.',
+      );
     }
   }
 
@@ -131,13 +165,14 @@ class HttpApiClient implements ApiClient {
   Future<Map<String, Object?>> get(
     String path, {
     Map<String, String>? query,
+    bool authenticated = true,
   }) {
     return _send(
       (headers) => _client.get(
         _buildUri(path, query),
         headers: headers,
       ),
-      requiresAuth: true,
+      authenticated: authenticated,
     );
   }
 
@@ -145,6 +180,7 @@ class HttpApiClient implements ApiClient {
   Future<Map<String, Object?>> post(
     String path, {
     Map<String, Object?>? body,
+    bool authenticated = true,
   }) {
     return _send(
       (headers) => _client.post(
@@ -152,7 +188,7 @@ class HttpApiClient implements ApiClient {
         headers: headers,
         body: jsonEncode(body ?? const <String, Object?>{}),
       ),
-      requiresAuth: !path.startsWith('/api/auth/'),
+      authenticated: authenticated,
     );
   }
 
@@ -160,6 +196,7 @@ class HttpApiClient implements ApiClient {
   Future<Map<String, Object?>> patch(
     String path, {
     Map<String, Object?>? body,
+    bool authenticated = true,
   }) {
     return _send(
       (headers) => _client.patch(
@@ -167,21 +204,25 @@ class HttpApiClient implements ApiClient {
         headers: headers,
         body: jsonEncode(body ?? const <String, Object?>{}),
       ),
-      requiresAuth: true,
+      authenticated: authenticated,
     );
   }
 
   @override
-  Future<Map<String, Object?>> delete(String path) {
+  Future<Map<String, Object?>> delete(
+    String path, {
+    bool authenticated = true,
+  }) {
     return _send(
       (headers) => _client.delete(
         _buildUri(path),
         headers: headers,
       ),
-      requiresAuth: true,
+      authenticated: authenticated,
     );
   }
 
+  /// Close HTTP client.
   void close() {
     _client.close();
   }
