@@ -97,9 +97,7 @@ class _AssetOneRootState extends State<AssetOneRoot> {
 
   Future<void> _enter(LocalProfile profile) => _perform(() async {
     await _deps.portfolio.open(
-      profile.isGuest && !_deps.config.useDemoData
-          ? 'guest-local'
-          : profile.id,
+      profile.isGuest && !_deps.config.useDemoData ? 'guest-local' : profile.id,
       seedDemo: profile.isGuest && _deps.config.useDemoData,
     );
 
@@ -119,10 +117,7 @@ class _AssetOneRootState extends State<AssetOneRoot> {
   Future<void> _openAccess(AccessMode mode) async {
     final profile = await Navigator.of(context).push<LocalProfile>(
       MaterialPageRoute(
-        builder: (_) => AssetOneAccessPage(
-          auth: _deps.auth,
-          initialMode: mode,
-        ),
+        builder: (_) => AssetOneAccessPage(auth: _deps.auth, initialMode: mode),
       ),
     );
 
@@ -163,10 +158,7 @@ class _AssetOneRootState extends State<AssetOneRoot> {
                 const SizedBox(height: 24),
                 Text(error, textAlign: TextAlign.center),
                 const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: _start,
-                  child: const Text('Thử lại'),
-                ),
+                FilledButton(onPressed: _start, child: const Text('Thử lại')),
               ],
             ),
           ),

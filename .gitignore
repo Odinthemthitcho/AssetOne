@@ -53,3 +53,5 @@ app.*.map.json
 *.jks
 *.keystore
 key.properties
+# Backend dependencies
+backend/node_modules/

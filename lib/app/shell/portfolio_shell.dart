@@ -250,10 +250,7 @@ class _Dashboard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      store,
-      if (assetsController != null) assetsController!,
-    ]),
+    listenable: Listenable.merge([store, ?assetsController]),
     builder: (context, child) {
       final totals = store.totals;
       final hidden = store.balanceHidden;
@@ -281,9 +278,7 @@ class _Dashboard extends StatelessWidget {
 
       // Chỉ cộng VND; không tự quy đổi ngoại tệ khi chưa có tỷ giá.
       final serverAssets = serverAssetsForDisplay
-          .where(
-            (asset) => asset.currencyCode.trim().toUpperCase() == 'VND',
-          )
+          .where((asset) => asset.currencyCode.trim().toUpperCase() == 'VND')
           .toList(growable: false);
 
       final serverAssetsTotal = serverAssets.fold<_ExactVndAmount>(
@@ -332,7 +327,8 @@ class _Dashboard extends StatelessWidget {
         allocation.add(('Tài sản từ máy chủ', serverAssetsTotal));
       }
 
-      final hasUnconvertedCurrency = !demo &&
+      final hasUnconvertedCurrency =
+          !demo &&
           serverAssetsForDisplay.any(
             (asset) => asset.currencyCode.trim().toUpperCase() != 'VND',
           );
@@ -590,9 +586,7 @@ class _Dashboard extends StatelessWidget {
           children: [
             Text(controller.failure!.message),
             TextButton.icon(
-              onPressed: controller.isLoading
-                  ? null
-                  : () => controller.load(),
+              onPressed: controller.isLoading ? null : () => controller.load(),
               icon: const Icon(Icons.refresh),
               label: const Text('Thử tải lại'),
             ),
@@ -620,10 +614,7 @@ class _Dashboard extends StatelessWidget {
             trailing: Text(
               hidden ? '••••••' : '$formattedValue ${asset.currencyCode}',
               textAlign: TextAlign.end,
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                fontSize: 12,
-              ),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
           ),
         );
@@ -799,7 +790,6 @@ class _NetWorthChart extends CustomPainter {
       oldDelegate.history != history;
 }
 
-
 /// Exact decimal arithmetic for API-backed VND values.
 /// BigInt is used for every money operation; double is used only for chart ratios.
 final class _ExactVndAmount {
@@ -855,8 +845,7 @@ final class _ExactVndAmount {
     final targetScale = scale > total.scale ? scale : total.scale;
     final numerator =
         coefficient * _pow10(targetScale - scale) * BigInt.from(100000000);
-    final denominator =
-        total.coefficient * _pow10(targetScale - total.scale);
+    final denominator = total.coefficient * _pow10(targetScale - total.scale);
     if (denominator == BigInt.zero) return 0;
 
     final scaledRatio = numerator ~/ denominator;
@@ -872,8 +861,8 @@ final class _ExactVndAmount {
     final fractionPart = scale == 0
         ? ''
         : digits
-            .substring(digits.length - scale)
-            .replaceFirst(RegExp(r'0+$'), '');
+              .substring(digits.length - scale)
+              .replaceFirst(RegExp(r'0+$'), '');
 
     final groupedInteger = integerPart.replaceAllMapped(
       RegExp(r'\B(?=(\d{3})+(?!\d))'),
