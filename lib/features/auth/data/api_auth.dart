@@ -37,7 +37,6 @@ final class ApiAuth {
   }
 
   /// Sign in through Backend.
-
   Future<LocalProfile> signIn(
     String email,
     String password, {
@@ -49,15 +48,21 @@ final class ApiAuth {
     }, remember: remember);
   }
 
+  /// Authenticate with Backend and save JWT.
   Future<LocalProfile> _authenticate(
     String endpoint,
     Map<String, Object?> body, {
     required bool remember,
   }) async {
     try {
-      final response = await _api.post(endpoint, body: body);
+      final response = await _api.post(
+        endpoint,
+        body: body,
+        authenticated: false,
+      );
 
       final data = response['data'];
+
       if (data is! Map) {
         throw const AuthException('Backend trả về dữ liệu không hợp lệ.');
       }
@@ -114,6 +119,7 @@ final class ApiAuth {
 
     try {
       final parts = token.split('.');
+
       if (parts.length != 3) {
         throw const FormatException('Invalid JWT');
       }
@@ -174,6 +180,7 @@ final class ApiAuth {
 
   Future<void> _clearLocalSession() async {
     _sessionAccessToken = null;
+
     await _tokens.deleteAccessToken();
     await _profileStorage.write(_profileKey, '');
   }

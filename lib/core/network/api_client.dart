@@ -1,4 +1,3 @@
-
 abstract interface class ApiClient {
   Future<Map<String, Object?>> get(
     String path, {
@@ -18,8 +17,5 @@ abstract interface class ApiClient {
     bool authenticated = true,
   });
 
-  Future<Map<String, Object?>> delete(
-    String path, {
-    bool authenticated = true,
-  });
+  Future<Map<String, Object?>> delete(String path, {bool authenticated = true});
 }
