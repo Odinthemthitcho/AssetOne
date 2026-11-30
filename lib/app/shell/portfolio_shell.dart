@@ -411,12 +411,12 @@ class _Dashboard extends StatelessWidget {
               ),
             ),
           const SizedBox(height: 16),
-          if (!demo && assetsController != null)
-            _serverAssetsPanel(
-              context,
-              hidden: hidden,
-              items: serverAssetsForDisplay,
-            ),
+          // if (!demo && assetsController != null)
+          //   _serverAssetsPanel(
+          //     context,
+          //     hidden: hidden,
+          //     items: serverAssetsForDisplay,
+          //   ),
           if (hasUnconvertedCurrency)
             const Padding(
               padding: EdgeInsets.only(bottom: 12),
@@ -564,87 +564,87 @@ class _Dashboard extends StatelessWidget {
     },
   );
 
-  Widget _serverAssetsPanel(
-    BuildContext context, {
-    required bool hidden,
-    required List<AssetSummary> items,
-  }) {
-    final controller = assetsController!;
-    final content = <Widget>[];
+  // Widget _serverAssetsPanel(
+  //   BuildContext context, {
+  //   required bool hidden,
+  //   required List<AssetSummary> items,
+  // }) {
+  //   final controller = assetsController!;
+  //   final content = <Widget>[];
 
-    if (controller.isLoading && items.isEmpty) {
-      content.add(
-        const Padding(
-          padding: EdgeInsets.all(16),
-          child: Center(child: CircularProgressIndicator()),
-        ),
-      );
-    } else if (controller.failure != null && items.isEmpty) {
-      content.add(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(controller.failure!.message),
-            TextButton.icon(
-              onPressed: controller.isLoading ? null : () => controller.load(),
-              icon: const Icon(Icons.refresh),
-              label: const Text('Thử tải lại'),
-            ),
-          ],
-        ),
-      );
-    } else if (items.isEmpty) {
-      content.add(const Text('Chưa có tài sản nào trên máy chủ.'));
-    } else {
-      for (final asset in items) {
-        final exactValue = _ExactVndAmount.tryParse(asset.value);
-        final formattedValue = exactValue?.formatNumber() ?? asset.value;
-        content.add(
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(
-              Icons.account_balance_wallet_outlined,
-              color: AppColors.accent,
-            ),
-            title: Text(
-              asset.name,
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            subtitle: Text(asset.assetTypeCode),
-            trailing: Text(
-              hidden ? '••••••' : '$formattedValue ${asset.currencyCode}',
-              textAlign: TextAlign.end,
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
-            ),
-          ),
-        );
-      }
-    }
+  //   if (controller.isLoading && items.isEmpty) {
+  //     content.add(
+  //       const Padding(
+  //         padding: EdgeInsets.all(16),
+  //         child: Center(child: CircularProgressIndicator()),
+  //       ),
+  //     );
+  //   } else if (controller.failure != null && items.isEmpty) {
+  //     content.add(
+  //       Column(
+  //         crossAxisAlignment: CrossAxisAlignment.start,
+  //         children: [
+  //           Text(controller.failure!.message),
+  //           TextButton.icon(
+  //             onPressed: controller.isLoading ? null : () => controller.load(),
+  //             icon: const Icon(Icons.refresh),
+  //             label: const Text('Thử tải lại'),
+  //           ),
+  //         ],
+  //       ),
+  //     );
+  //   } else if (items.isEmpty) {
+  //     content.add(const Text('Chưa có tài sản nào trên máy chủ.'));
+  //   } else {
+  //     for (final asset in items) {
+  //       final exactValue = _ExactVndAmount.tryParse(asset.value);
+  //       final formattedValue = exactValue?.formatNumber() ?? asset.value;
+  //       content.add(
+  //         ListTile(
+  //           contentPadding: EdgeInsets.zero,
+  //           leading: const Icon(
+  //             Icons.account_balance_wallet_outlined,
+  //             color: AppColors.accent,
+  //           ),
+  //           title: Text(
+  //             asset.name,
+  //             style: const TextStyle(fontWeight: FontWeight.w600),
+  //           ),
+  //           subtitle: Text(asset.assetTypeCode),
+  //           trailing: Text(
+  //             hidden ? '••••••' : '$formattedValue ${asset.currencyCode}',
+  //             textAlign: TextAlign.end,
+  //             style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+  //           ),
+  //         ),
+  //       );
+  //     }
+  //   }
 
-    if (controller.isLoading && items.isNotEmpty) {
-      content.add(const LinearProgressIndicator());
-    }
+  //   if (controller.isLoading && items.isNotEmpty) {
+  //     content.add(const LinearProgressIndicator());
+  //   }
 
-    if (controller.failure != null && items.isNotEmpty) {
-      content.add(
-        Text(
-          controller.failure!.message,
-          style: const TextStyle(color: AppColors.mutedForeground),
-        ),
-      );
-    }
+  //   if (controller.failure != null && items.isNotEmpty) {
+  //     content.add(
+  //       Text(
+  //         controller.failure!.message,
+  //         style: const TextStyle(color: AppColors.mutedForeground),
+  //       ),
+  //     );
+  //   }
 
-    return _panel(
-      context,
-      'Tài sản từ máy chủ',
-      content,
-      action: IconButton(
-        tooltip: 'Làm mới tài sản',
-        onPressed: controller.isLoading ? null : () => controller.load(),
-        icon: const Icon(Icons.refresh),
-      ),
-    );
-  }
+  //   return _panel(
+  //     context,
+  //     'Tài sản từ máy chủ',
+  //     content,
+  //     action: IconButton(
+  //       tooltip: 'Làm mới tài sản',
+  //       onPressed: controller.isLoading ? null : () => controller.load(),
+  //       icon: const Icon(Icons.refresh),
+  //     ),
+  //   );
+  // }
 
   Widget _line(String label, String value) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
