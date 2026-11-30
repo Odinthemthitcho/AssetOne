@@ -1,9 +1,5 @@
 import '../../domain/entities/asset_summary.dart';
 
-/// DTO contract proposed for an asset summary endpoint.
-///
-/// This is not a SQL-table serializer. The backend must calculate [value] and
-/// return it as a decimal string in the requested currency.
 final class AssetSummaryModel {
   const AssetSummaryModel({
     required this.id,
@@ -16,23 +12,40 @@ final class AssetSummaryModel {
   });
 
   factory AssetSummaryModel.fromJson(Map<String, Object?> json) {
-    final value = _requiredString(json, 'value');
-    if (value != value.trim() || !_decimalPattern.hasMatch(value)) {
+    final rawValue = json['currentValue'] ?? json['value'];
+
+    if (rawValue is! String ||
+        rawValue.isEmpty ||
+        rawValue != rawValue.trim() ||
+        !_decimalPattern.hasMatch(rawValue)) {
       throw const FormatException(
-        'value must be a non-negative decimal string',
+        'currentValue/value phải là chuỗi số thập phân hợp lệ.',
       );
     }
-    final isDemo = json['is_demo'] ?? false;
+
+    final isDemo = json['isDemo'] ?? json['is_demo'] ?? false;
+
     if (isDemo is! bool) {
-      throw const FormatException('is_demo must be a boolean');
+      throw const FormatException('isDemo không hợp lệ.');
     }
+
     return AssetSummaryModel(
-      id: _requiredString(json, 'id'),
-      ownershipCategoryId: _requiredString(json, 'ownership_category_id'),
-      name: _requiredString(json, 'name'),
-      assetTypeCode: _requiredString(json, 'asset_type_code'),
-      currencyCode: _requiredString(json, 'currency_code'),
-      value: value,
+      id: _requiredString(json, ['assetId', 'id']),
+      ownershipCategoryId: _requiredString(json, [
+        'ownershipCategoryId',
+        'ownership_category_id',
+      ]),
+      name: _requiredString(json, ['assetName', 'name']),
+      assetTypeCode: _requiredString(json, [
+        'assetTypeCode',
+        'asset_type_code',
+      ]),
+      currencyCode: _requiredString(json, [
+        'valuationCurrencyCode',
+        'currencyCode',
+        'currency_code',
+      ]),
+      value: rawValue,
       isDemo: isDemo,
     );
   }
@@ -57,11 +70,17 @@ final class AssetSummaryModel {
     isDemo: isDemo,
   );
 
-  static String _requiredString(Map<String, Object?> json, String key) {
-    final value = json[key];
-    if (value is! String || value.trim().isEmpty) {
-      throw FormatException('$key must be a non-empty string');
+  static String _requiredString(Map<String, Object?> json, List<String> keys) {
+    for (final key in keys) {
+      final value = json[key];
+
+      if (value is String && value.trim().isNotEmpty) {
+        return value.trim();
+      }
     }
-    return value;
+
+    throw FormatException(
+      'Thiếu trường ${keys.join('/')} trong dữ liệu tài sản.',
+    );
   }
 }
