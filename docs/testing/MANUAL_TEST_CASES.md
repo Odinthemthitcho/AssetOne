@@ -1,6 +1,6 @@
-# Kịch bản Kiểm thử Thủ công các Chức năng Chính — AssetOne Pro
+# Kịch bản Kiểm thử Chức năng Chính — AssetOne
 
-Tài liệu này mô tả chi tiết **12 kịch bản kiểm thử thủ công (MT-01 đến MT-12)** cho các chức năng cốt lõi của ứng dụng **AssetOne Pro (`0.3.0+3`)**, được thực thi ngày **14/12/2026**.
+Tài liệu này mô tả chi tiết các kịch bản kiểm thử thủ công trên máy ảo Android cho các luồng nghiệp vụ cốt lõi của ứng dụng **AssetOne**, thực thi và đối chiếu số liệu thực tế ngày **14/12/2026**.
 
 | Mã TC | Nhóm chức năng | Điều kiện tiên quyết | Các bước thực hiện | Dữ liệu thử | Kết quả kỳ vọng | Kết quả thực tế | Trạng thái |
 | --- | --- | --- | --- | --- | --- | --- | --- |

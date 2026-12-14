@@ -1,14 +1,15 @@
-﻿STT,Loại kiểm thử,Mã / Bộ kiểm thử,Phạm vi mô tả,Tổng số ca,Đạt,Lỗi,Tỷ lệ đạt,Trạng thái,Minh chứng
-1,Static Analysis,dart format,Kiểm tra chuẩn định dạng 89 tệp Dart trong lib/ test/ integration_test/,89,89,0,100%,ĐẠT,docs/testing/evidence/09_evidence_flutter_tests.png
-2,Static Analysis,dart analyze --fatal-infos,Phân tích tĩnh toàn bộ mã nguồn Dart không cho phép warning/info,89,89,0,100%,ĐẠT,docs/testing/evidence/09_evidence_flutter_tests.png
-3,Unit Test (Flutter),test/unit_domain_logic_test.dart,PortfolioAmounts/MonthPlan/activityCsv/InvestmentReport (bổ sung mới),11,11,0,100%,ĐẠT,docs/testing/evidence/09_evidence_flutter_tests.png
-4,Unit & Widget Test (Flutter),test/portfolio_sections_test.dart,Đầy đủ 14 loại tài sản & khoản nợ + tra cứu trái phiếu/quỹ,16,16,0,100%,ĐẠT,docs/testing/evidence/09_evidence_flutter_tests.png
-5,Unit & Widget Test (Flutter),test/personal_ledger_test.dart & production_workflows_test.dart,Sổ thu chi/chống thấu chi/ROI/thu hồi nợ/lưu token bảo mật,15,15,0,100%,ĐẠT,docs/testing/evidence/09_evidence_flutter_tests.png
-6,Widget Test (Flutter),Các suite UI & thị trường (9 tệp còn lại),Vucar/catalog/daily flow 320-390px/offline isolation/market history & cards,24,24,0,100%,ĐẠT,docs/testing/evidence/09_evidence_flutter_tests.png
-7,API Test (Backend),backend/test/api-endpoints.test.js,Health/Security Headers/404/400/413/401/Auth CRUD/JWT Middleware/Portfolio Sync (bổ sung mới),4,4,0,100%,ĐẠT,docs/testing/evidence/10_evidence_backend_api_tests.png
-8,Unit & API Test (Backend),backend/test/*.test.js (16 tệp dịch vụ & nguồn dữ liệu),Mã hóa AES-256-GCM/Session/Recovery/SSI/CafeF/HNX/Vucar/BDS/Gold/Crypto/Wallet/Verification,76,76,0,100%,ĐẠT,docs/testing/evidence/10_evidence_backend_api_tests.png
-9,Live HTTP API Test,docs/testing/scripts/live_api_probe.mjs,Gọi HTTP thực tới Express server (200/401/400/404 + Security Headers),8,8,0,100%,ĐẠT,docs/testing/evidence/11_evidence_live_api_probe.png
-10,Manual Test,MT-01 đến MT-03,Khởi chạy/cô lập dữ liệu/Tổng quan Light & Dark/Chế độ Ẩn số dư,3,3,0,100%,ĐẠT,docs/testing/evidence/01_ui_dashboard_light.png
-11,Manual Test,MT-04 đến MT-07,Ngân sách tháng/Ghi chi/Tìm kiếm Giao dịch/Xuất CSV/Tài khoản tiền,4,4,0,100%,ĐẠT,docs/testing/evidence/04_ui_budget_plan.png
-12,Manual Test,MT-08 đến MT-12,Thị trường/Cá nhân/14 biểu mẫu tài sản/Chống thấu chi/Bảo mật API,5,5,0,100%,ĐẠT,docs/testing/evidence/06_ui_market.png
-13,CI/CD Pipeline,.github/workflows/ci.yml,4 Job GitHub Actions (Flutter/Backend API/Android APK Build/Summary),4,4,0,100%,SẴN SÀNG,docs/testing/evidence/12_evidence_cicd_pipeline.png
+﻿STT,Loại kiểm thử,Mã / Bộ kiểm thử,Phạm vi mô tả,Tổng số ca,Đạt,Lỗi,Tỷ lệ đạt,Trạng thái
+1,Static Analysis,dart format,Kiểm tra chuẩn định dạng 90 tệp Dart trong lib/ test/ integration_test/,90,90,0,100%,ĐẠT
+2,Static Analysis,dart analyze --fatal-infos,Phân tích tĩnh toàn bộ 90 tệp mã nguồn Dart không cho phép warning/info,90,90,0,100%,ĐẠT
+3,Unit Test (Flutter),test/unit_domain_logic_test.dart,PortfolioAmounts/PortfolioDecimal/MonthPlan/activityCsv/InvestmentReport,11,11,0,100%,ĐẠT
+4,Unit & Widget Test (Flutter),test/business_and_ui_exceptions_test.dart,Kịch bản nghiệp vụ TC-FN-07/TC-FN-13..24 và ngoại lệ giao diện TC-EX-11..20,10,10,0,100%,ĐẠT
+5,Unit & Widget Test (Flutter),test/portfolio_sections_test.dart,Đầy đủ 14 loại tài sản & khoản nợ + tra cứu trái phiếu/quỹ,16,16,0,100%,ĐẠT
+6,Unit & Widget Test (Flutter),test/personal_ledger_test.dart & production_workflows_test.dart,Sổ thu chi/chống thấu chi/ROI/thu hồi nợ/lưu token bảo mật,15,15,0,100%,ĐẠT
+7,Widget Test (Flutter),Các suite UI & thị trường (9 tệp còn lại),Vucar/catalog/daily flow 320-390px/offline isolation/market history & cards,24,24,0,100%,ĐẠT
+8,API Test (Backend),backend/test/api-endpoints.test.js,Health/Security Headers/404/400/413/401/Auth CRUD/JWT Middleware/Portfolio Sync,4,4,0,100%,ĐẠT
+9,Unit & API Test (Backend),backend/test/*.test.js (16 tệp dịch vụ & nguồn dữ liệu),Mã hóa AES-256-GCM/Session/Recovery/SSI/CafeF/HNX/Vucar/BDS/Gold/Crypto/Wallet/Verification,76,76,0,100%,ĐẠT
+10,Live HTTP API Test,docs/testing/scripts/live_api_probe.mjs,Gọi HTTP thực tới Express server (200/401/400/404 + Security Headers),8,8,0,100%,ĐẠT
+11,SQL Server Integration,backend/scripts/test-sqlserver.ps1,Khởi tạo 48 bảng/view/migration 001..003 và kiểm thử cô lập tài khoản @userId,4,4,0,100%,ĐẠT
+12,System & UI Functional Test,TC-FN-01 đến TC-FN-24,24 kịch bản chức năng nghiệp vụ chính và đối chiếu số liệu trên Android Emulator,24,24,0,100%,ĐẠT
+13,UI Exception Test,TC-EX-11 đến TC-EX-20,10 kịch bản ngoại lệ nhập liệu/vượt số dư/mất kết nối API trên giao diện thực tế,10,10,0,100%,ĐẠT
+14,CI/CD Pipeline,.github/workflows/ci.yml,4 Job GitHub Actions chạy tự động trên nhánh main (Run #49272297649),4,4,0,100%,ĐẠT
