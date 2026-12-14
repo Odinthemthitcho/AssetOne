@@ -1,6 +1,6 @@
 # ỨNG DỤNG QUẢN LÝ TÀI SẢN SỐ VÀ DANH MỤC ĐẦU TƯ — ASSETONE
 
-![Giao diện tổng quan ứng dụng AssetOne trong báo cáo bài tập lớn](docs/images/trang-chu.png)
+![Giao diện tổng quan ứng dụng AssetOne](docs/images/trang-chu.png)
 
 ## Cài đặt môi trường
 
@@ -78,17 +78,6 @@ SQL Server khởi tạo cấu trúc 48 bảng, khung nhìn và thủ tục từ 
 ### 1.1. Tổng quan dự án
 
 AssetOne là ứng dụng di động quản lý tài chính cá nhân, tài sản số và danh mục đầu tư đa lớp tài sản dành cho khách hàng cá nhân. Người dùng có thể theo dõi tập trung 14 loại tài sản và nghĩa vụ nợ, quản lý đa tài khoản tiền mặt và ngân hàng, ghi nhận thu chi, lập ngân sách tháng, tra cứu định giá thị trường trực tiếp, nhận cảnh báo nhắc hạn và sao lưu danh mục mã hóa lên đám mây. Toàn bộ phép tính giá trị ròng và sổ cái sử dụng số học điểm cố định chính xác tới từng đồng Việt Nam (`VND`), loại bỏ sai số dấu phẩy động nhị phân.
-
-Đây là bài tập lớn học phần Lập trình Di động (`261IS26A01`) tại Khoa Công nghệ Thông tin và Kinh tế số — Học viện Ngân hàng do **Nhóm 9** thực hiện dưới sự hướng dẫn của **ThS. Nguyễn Hoàng Anh**.
-
-| Họ và tên | Mã sinh viên | Vai trò và hạng mục phụ trách |
-| --- | --- | --- |
-| **Nguyễn Duy Anh** | `27A4042907` | Phát triển Backend RESTful API Node.js/Express, kết nối SQL Server, kiểm tra dữ liệu đầu vào và xử lý lỗi API. |
-| **Đặng Trần Việt Bảo** | `27A4042913` | Thiết kế hệ thống giao diện (Design System), bố cục màn hình, luồng điều hướng và nguyên mẫu trên Figma. |
-| **Dương Hoàng Tuấn Dương** | `27A4042922` | Phát triển giao diện biểu mẫu, danh sách, chi tiết và nghiệp vụ CRUD trên Flutter cho nhóm tài sản 1–7. |
-| **Trần Thanh Thảo** | `27A4042987` | Phát triển giao diện biểu mẫu, định giá và nghiệp vụ theo dõi trên Flutter cho nhóm tài sản và khoản nợ 8–14. |
-| **Phùng Văn Thương** | `27A4042991` | Quản lý dự án, thiết kế ERD và SQL Server, kiến trúc Flutter, Tổng quan, Tài khoản, Thống kê, Kiểm thử và CI/CD. |
-| **Phạm Hoa Thủy Tiên** | `27A4042992` | Phát triển luồng xác thực người dùng trên Flutter (Đăng ký, Đăng nhập, Ghi nhớ phiên, Quên mật khẩu OTP, Đăng xuất). |
 
 ### 1.2. Công nghệ sử dụng
 
