@@ -988,10 +988,9 @@ Future<void> _saveChange(
   }
 }
 
-TextStyle? _amountStyle(BuildContext context, Color color) => Theme.of(context)
-    .textTheme
-    .titleSmall
-    ?.copyWith(fontFamily: 'Outfit', fontWeight: FontWeight.w500, color: color);
+TextStyle? _amountStyle(BuildContext context, Color color) => Theme.of(
+  context,
+).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w500, color: color);
 
 String _formatDate(DateTime date) =>
     '${date.day.toString().padLeft(2, '0')}/'

@@ -1,5 +1,5 @@
 {
   "APP_ENV": "development",
   "USE_DEMO_DATA": "true",
-  "API_BASE_URL": "http://10.0.2.2:3002"
+  "API_BASE_URL": "http://10.0.2.2:3001"
 }
