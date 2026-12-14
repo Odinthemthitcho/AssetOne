@@ -11,28 +11,27 @@ git clone https://github.com/Odinthemthitcho/AssetOne.git
 cd AssetOne
 ```
 
-**2. Chạy nhanh ứng dụng và máy chủ API trên Windows**
+**2. Chạy máy chủ API, Caddy và SQL Server bằng Docker**
 
-```powershell
-.\Chay_API.cmd
-.\Chay_AssetOne.cmd
+```bash
+docker compose up -d --build
 ```
 
 | Thành phần | Địa chỉ cục bộ |
 | --- | --- |
-| Ứng dụng Flutter (Android Emulator) | `http://10.0.2.2:3001` (ánh xạ về máy chủ cục bộ) |
-| Backend API | [http://127.0.0.1:3001](http://127.0.0.1:3001) |
-| Kiểm tra trạng thái máy chủ và CSDL | [http://127.0.0.1:3001/api/health](http://127.0.0.1:3001/api/health) · [http://127.0.0.1:3001/api/readiness](http://127.0.0.1:3001/api/readiness) |
-| Microsoft SQL Server | `localhost:1433` (`AssetOne`) |
+| Caddy Reverse Proxy | [http://localhost:8088](http://localhost:8088) |
+| Backend API | [http://localhost:3001](http://localhost:3001) (`http://10.0.2.2:3001` từ Android Emulator) |
+| Kiểm tra trạng thái & CSDL | [http://localhost:8088/api/health](http://localhost:8088/api/health) · [http://localhost:8088/api/readiness](http://localhost:8088/api/readiness) |
+| SQL Server 2022 | `localhost:14333` (`AssetOne`) |
 | Bản cài đặt Android APK | [AssetOne v0.3.0 Release](https://github.com/Odinthemthitcho/AssetOne/releases/tag/v0.3.0) |
 
-SQL Server khởi tạo cấu trúc 48 bảng, khung nhìn và thủ tục từ [assetone_sqlserver_fixed.sql](backend/schema/assetone_sqlserver_fixed.sql) cùng các bản nâng cấp trong [backend/migrations](backend/migrations). Khi chưa kết nối máy chủ, ứng dụng vẫn hoạt động độc lập trên thiết bị ở chế độ sổ cá nhân cục bộ hoặc chế độ xem dữ liệu mẫu.
+SQL Server tự động tạo cơ sở dữ liệu và nạp cấu trúc 48 bảng, khung nhìn, thủ tục từ [assetone_sqlserver_fixed.sql](backend/schema/assetone_sqlserver_fixed.sql) cùng [backend/migrations](backend/migrations) qua dịch vụ `db-init` khi khởi tạo volume lần đầu. Xem tiến trình bằng `docker compose logs -f db-init api`. Sau khi API sẵn sàng, mở máy ảo Android và chạy ứng dụng Flutter bằng `flutter run --dart-define-from-file=config/development.json` (hoặc chạy [Chay_AssetOne.cmd](Chay_AssetOne.cmd) trên Windows).
 
 **3. Chạy ứng dụng trực tiếp và quản lý cơ sở dữ liệu**
 
-- Chuẩn bị Microsoft SQL Server (`2019`/`2022` hoặc `SQL Server Express`) và nạp lược đồ gốc từ [assetone_sqlserver_fixed.sql](backend/schema/assetone_sqlserver_fixed.sql).
-- Tạo `backend/.env` từ [mẫu cấu hình backend](backend/.env.example). Chạy `npm run keys` trong `backend/` để sinh khóa mật mã `JWT_SECRET` và `PORTFOLIO_KEY`, điền thông tin kết nối SQL Server rồi chạy `npm run migrate`.
-- Kiểm tra [mẫu cấu hình Flutter](config/development.json) với `API_BASE_URL=http://10.0.2.2:3001` khi dùng Android Emulator (hoặc `http://127.0.0.1:3001` khi chạy trực tiếp trên máy trạm) và [mẫu cấu hình sản xuất](config/production.example.json).
+- Chuẩn bị Microsoft SQL Server (`2019`/`2022` hoặc dùng riêng container database bằng `docker compose up -d sqlserver db-init`) và nạp [assetone_sqlserver_fixed.sql](backend/schema/assetone_sqlserver_fixed.sql).
+- Tạo `backend/.env` từ [mẫu cấu hình backend](backend/.env.example). Đặt `DB_HOST=127.0.0.1` và cổng `14333` nếu kết nối tới SQL Server trong Docker Compose (hoặc `1433` với SQL Server cài trực tiếp). Chạy `npm run keys` để sinh `JWT_SECRET`, `PORTFOLIO_KEY` và chạy `npm run migrate`.
+- Kiểm tra [mẫu cấu hình Flutter](config/development.json) với `API_BASE_URL=http://10.0.2.2:3001` trên Android Emulator, hoặc xem [TRIEN_KHAI_DOCKER.md](TRIEN_KHAI_DOCKER.md) khi triển khai máy chủ HTTPS với tên miền riêng.
 - Trong hai terminal riêng, chạy `npm ci` rồi `npm start` trong `backend/`, và chạy `flutter pub get` rồi `flutter run --dart-define-from-file=config/development.json` tại thư mục gốc dự án.
 
 ## Mục lục
@@ -90,7 +89,8 @@ AssetOne là ứng dụng di động quản lý tài chính cá nhân, tài sả
 | Xác thực và mật mã | JWT `HS256` gắn `credential digest`, Refresh Token xoay vòng, `bcrypt` (cost `12`), `AES-256-GCM` |
 | Dữ liệu thị trường và thông báo | Luồng giá chứng khoán `SSE`, trái phiếu `HNX`, vàng `SJC`, `NAV` quỹ mở, định giá ô tô/BĐS, ví On-chain, Gmail `SMTPS` |
 | Kiểm thử | `flutter_test`, `integration_test`, `node:test`, kịch bản Live HTTP Probe và kiểm thử tích hợp SQL Server |
-| CI/CD và phát hành | GitHub Actions (pipeline 4 Job tự động kiểm thử và biên dịch Android APK) |
+| CI/CD | GitHub Actions (pipeline 4 Job tự động kiểm thử và biên dịch Android APK) |
+| Đóng gói và triển khai | Docker Compose (`sqlserver`, `db-init`, `api`, `caddy`), Tailscale / Cloudflare Tunnel, script biên dịch APK HTTPS |
 
 ### 1.3. Thiết kế phần mềm
 
@@ -203,7 +203,10 @@ backend/
 ├── src/repositories/   Truy vấn SQL Server tham số hóa cô lập theo @userId
 ├── schema/             Lược đồ cơ sở dữ liệu SQL Server (assetone_sqlserver_fixed.sql)
 ├── migrations/         Lịch sử nâng cấp schema (001..003)
+├── Dockerfile          Đóng gói container Node.js 24 production cho máy chủ API
 └── test/               17 tệp kiểm thử đơn vị, bảo mật và hợp đồng REST API
+deploy/                 Cấu hình Caddy Reverse Proxy (Caddyfile HTTPS và Caddyfile.local)
+scripts/                Script biên dịch APK kết nối tên miền HTTPS (build-android-https.ps1)
 test/                   14 tệp kiểm thử đơn vị, số học VND và giao diện Widget Flutter
 integration_test/       Kiểm thử tích hợp toàn luồng trên Android Emulator
 config/                 Cấu hình môi trường development.json và production.example.json
@@ -236,7 +239,7 @@ docs/                   Tài liệu kiểm thử, kịch bản probe và hình m
 
 ![Sơ đồ triển khai hệ thống AssetOne](docs/images/so-do-trien-khai.png)
 
-Môi trường phát triển kết nối máy ảo Android Emulator với máy chủ Express cục bộ qua địa chỉ `http://10.0.2.2:3001` khai báo trong [config/development.json](config/development.json). Môi trường sản xuất trong [config/production.example.json](config/production.example.json) cưỡng bức giao thức `HTTPS` kết hợp reverse proxy và kiểm tra chứng chỉ TLS tới SQL Server theo cấu hình tại [backend/.env.example](backend/.env.example).
+Môi trường cục bộ chạy bốn dịch vụ `sqlserver`, `db-init`, `api` và `caddy` trong [Docker Compose](docker-compose.yml), cho phép máy ảo Android kết nối ngay qua địa chỉ `http://10.0.2.2:3001` trong [config/development.json](config/development.json). Cấu hình triển khai máy chủ HTTPS với Caddy TLS, SQL Server xác thực chứng chỉ và mạng riêng Tailscale / Cloudflare xem tại [compose.production.yaml](compose.production.yaml), [compose.tailscale.yaml](compose.tailscale.yaml) và [TRIEN_KHAI_DOCKER.md](TRIEN_KHAI_DOCKER.md). Danh mục đầy đủ các tuyến endpoint được mô tả trong [API_COVERAGE.md](API_COVERAGE.md).
 
 ## 2. Kế hoạch kiểm thử
 

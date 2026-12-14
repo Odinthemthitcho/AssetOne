@@ -1,0 +1,78 @@
+name: assetone
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: 'Y'
+      MSSQL_PID: Express
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD:-AssetOne@2026!Local}
+    ports:
+      - '127.0.0.1:${ASSETONE_SQL_PORT:-14333}:1433'
+    volumes:
+      - sqlserver_data:/var/opt/mssql
+
+  db-init:
+    build: ./backend
+    depends_on:
+      - sqlserver
+    command: ['node', 'scripts/bootstrap-db.js']
+    environment:
+      NODE_ENV: development
+      DB_HOST: sqlserver
+      DB_PORT: '1433'
+      DB_NAME: ${DB_NAME:-AssetOne}
+      DB_USER: sa
+      DB_PASSWORD: ${MSSQL_SA_PASSWORD:-AssetOne@2026!Local}
+      DB_ENCRYPT: 'true'
+      DB_TRUST_SERVER_CERTIFICATE: 'true'
+
+  api:
+    build: ./backend
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db-init:
+        condition: service_completed_successfully
+    ports:
+      - '127.0.0.1:${ASSETONE_API_PORT:-3001}:3001'
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: '3001'
+      DB_HOST: sqlserver
+      DB_PORT: '1433'
+      DB_NAME: ${DB_NAME:-AssetOne}
+      DB_USER: sa
+      DB_PASSWORD: ${MSSQL_SA_PASSWORD:-AssetOne@2026!Local}
+      DB_ENCRYPT: 'true'
+      DB_TRUST_SERVER_CERTIFICATE: 'true'
+      JWT_SECRET: ${JWT_SECRET:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      PORTFOLIO_KEY: ${PORTFOLIO_KEY:-fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210}
+      INTEGRATION_KEY: ${INTEGRATION_KEY:-abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - --input-type=module
+        - -e
+        - "const r = await fetch('http://127.0.0.1:3001/api/readiness'); process.exit(r.ok ? 0 : 1);"
+      start_period: 10s
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:${ASSETONE_CADDY_PORT:-8088}:8080'
+    volumes:
+      - ./deploy/Caddyfile.local:/etc/caddy/Caddyfile:ro
+
+volumes:
+  sqlserver_data:

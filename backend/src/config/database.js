@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs';
 
 import sql from 'mssql';
+
+const caFile = process.env.DB_TLS_CA_FILE?.trim();
+const serverName = process.env.DB_TLS_SERVER_NAME?.trim();
 
 const dbConfig = {
   server: process.env.DB_HOST,
@@ -12,6 +16,10 @@ const dbConfig = {
     encrypt: process.env.DB_ENCRYPT !== 'false',
     trustServerCertificate:
       process.env.DB_TRUST_SERVER_CERTIFICATE === 'true',
+    ...(caFile && {
+      cryptoCredentialsDetails: { ca: readFileSync(caFile) },
+    }),
+    ...(serverName && { serverName }),
   },
 
   pool: {

@@ -1,0 +1,30 @@
+services:
+  api:
+    restart: always
+    env_file: !override
+      - path: ${ASSETONE_ORIGINAL_BACKEND_ENV:?Set the private backend profile path}
+        format: raw
+    environment:
+      DB_HOST: host.docker.internal
+      DB_TLS_CA_FILE: /run/assetone/sql-local.pem
+      DB_TLS_SERVER_NAME: ${ASSETONE_SQL_SERVER_NAME:?Set the SQL certificate hostname}
+      SEPAY_REDIRECT_URI: ''
+    volumes:
+      - type: bind
+        source: ${ASSETONE_WINDOWS_RUNTIME}/sql-local.pem
+        target: /run/assetone/sql-local.pem
+        read_only: true
+        bind:
+          create_host_path: false
+  caddy:
+    restart: always
+    ports: !override
+      - '127.0.0.1:18443:8080'
+      - '127.0.0.1:3002:8080'
+    volumes:
+      - type: bind
+        source: ${ASSETONE_WINDOWS_RUNTIME}/Caddyfile.windows
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false

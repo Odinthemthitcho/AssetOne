@@ -4,7 +4,10 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val signForUpload = providers.gradleProperty("assetoneSignRelease").orNull == "true"
+val signForUpload = providers.environmentVariable("ASSETONE_SIGN_RELEASE")
+    .orElse(providers.gradleProperty("assetoneSignRelease")).orNull == "true"
+val previewBuild = providers.environmentVariable("ASSETONE_PREVIEW_BUILD").orNull
+    ?.toBoolean() ?: project.hasProperty("assetonePreview")
 
 android {
     namespace = "com.example.assetone"
@@ -42,7 +45,7 @@ android {
 
     buildTypes {
         debug {
-            if (project.hasProperty("assetonePreview")) {
+            if (previewBuild) {
                 applicationIdSuffix = ".preview"
                 manifestPlaceholders["assetoneLabel"] = "AssetOne Test"
             }

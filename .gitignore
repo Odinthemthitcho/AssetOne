@@ -50,6 +50,9 @@ app.*.map.json
 .env
 .env.*
 !.env.example
+!.env.docker.example
+/compose.override.yaml
+/certs/
 *.jks
 *.keystore
 key.properties

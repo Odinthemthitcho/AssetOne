@@ -1,6 +1,7 @@
 import 'dotenv/config';
 
 import { randomUUID } from 'node:crypto';
+import { isIPv4 } from 'node:net';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -20,6 +21,7 @@ import { MarketSourceNotConfigured } from './services/market-source-error.js';
 
 const app = express();
 const production = process.env.NODE_ENV === 'production';
+const trustedProxyIp = process.env.TRUSTED_PROXY_IP?.trim();
 if (production) {
   const required = ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME'];
   if (required.some((name) => !process.env[name]) ||
@@ -29,8 +31,10 @@ if (production) {
       process.env.DB_TRUST_SERVER_CERTIFICATE === 'true') {
     throw new Error('Production requires SQL TLS, a JWT key and a portfolio key.');
   }
-  // The deployment proxy must be local and set X-Forwarded-Proto itself.
-  app.set('trust proxy', 'loopback');
+  if (trustedProxyIp && !isIPv4(trustedProxyIp)) {
+    throw new Error('TRUSTED_PROXY_IP must be the deployment proxy IPv4 address.');
+  }
+  app.set('trust proxy', trustedProxyIp || 'loopback');
 }
 
 app.use(helmet());
@@ -89,7 +93,9 @@ app.use((error, _req, res, next) => {
 });
 
 const port = Number(process.env.PORT || 3001);
-const server = app.listen(port, production ? '127.0.0.1' : process.env.HOST || '127.0.0.1', () => {
+let host = process.env.HOST || '127.0.0.1';
+if (production) host = trustedProxyIp ? '0.0.0.0' : '127.0.0.1';
+const server = app.listen(port, host, () => {
   console.log(`AssetOne API running at port ${server.address().port}`);
 });
 server.headersTimeout = 15000;

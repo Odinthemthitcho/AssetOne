@@ -1,0 +1,16 @@
+services:
+  cloudflared:
+    image: cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/config.yml", "run"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      caddy:
+        condition: service_started
+    volumes:
+      - type: bind
+        source: ${ASSETONE_WINDOWS_RUNTIME}/cloudflare-assetone
+        target: /etc/cloudflared
+        read_only: true
+        bind:
+          create_host_path: false

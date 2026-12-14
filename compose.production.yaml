@@ -1,0 +1,55 @@
+name: assetone
+
+services:
+  api:
+    build: ./backend
+    init: true
+    restart: unless-stopped
+    env_file: .env.docker
+    environment:
+      NODE_ENV: production
+      PORT: '3001'
+      TRUSTED_PROXY_IP: ${ASSETONE_PROXY_IP:-172.30.78.6}
+      DB_ENCRYPT: 'true'
+      DB_TRUST_SERVER_CERTIFICATE: 'false'
+      SEPAY_REDIRECT_URI: https://${ASSETONE_DOMAIN:?Set ASSETONE_DOMAIN in .env.docker}/api/banking/callback
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - --input-type=module
+        - -e
+        - "const response = await fetch('http://127.0.0.1:3001/api/health'); process.exit(response.ok ? 0 : 1);"
+      start_period: 10s
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    networks:
+      default:
+        ipv4_address: ${ASSETONE_PROXY_IP:-172.30.78.6}
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      ASSETONE_DOMAIN: ${ASSETONE_DOMAIN:?Set ASSETONE_DOMAIN in .env.docker}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${ASSETONE_DOCKER_SUBNET:-172.30.78.0/29}
+
+volumes:
+  caddy_data:
+  caddy_config:

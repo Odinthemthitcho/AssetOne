@@ -1,0 +1,17 @@
+**
+!package.json
+!package-lock.json
+!src/
+!src/**
+!schema/
+!schema/*.sql
+!migrations/
+!migrations/*.sql
+!scripts/
+!scripts/migrate.js
+!scripts/bootstrap-db.js
+**/.env*
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.bak
