@@ -1,5 +1,7 @@
 export 'portfolio_amounts.dart';
 
+const receivableCategory = 'Khoản phải thu';
+
 enum AssetKind {
   stock('Cổ phiếu', isQuantityBased: true),
   etf('ETF', isQuantityBased: true),
@@ -26,11 +28,14 @@ enum EntryKind {
   openingCash('Số dư đầu kỳ'),
   deposit('Nạp tiền'),
   withdrawal('Rút tiền'),
+  income('Thu nhập'),
+  expense('Chi tiêu'),
   transfer('Chuyển tiền'),
   acquisition('Ghi nhận'),
   purchase('Mua'),
   sale('Bán'),
   redemption('Tất toán tiền gửi'),
+  receivableCollection('Thu hồi khoản phải thu'),
   valuation('Định giá'),
   debtPayment('Trả nợ'),
   removal('Xóa hồ sơ');
@@ -76,7 +81,28 @@ final class Position {
   final DateTime updatedAt;
   final Map<String, String> details;
 
-  int get profit => kind == AssetKind.debt ? 0 : marketValue - cost;
+  /// Whether this active holding has an invested cost and value to track.
+  bool get tracksHoldingProfit =>
+      !closed && kind != AssetKind.debt && !isReceivable;
+
+  /// Whether the value comes from a valuation, trade, or recorded principal.
+  bool get hasValuation {
+    final mode = details['valuationMode'];
+    if (mode == 'pending') return false;
+    return mode == 'manual' ||
+        mode == 'reference' ||
+        mode == 'trade' ||
+        kind == AssetKind.deposit ||
+        details.containsKey('quoteUnitPrice') ||
+        marketValue != cost;
+  }
+
+  /// Unrealized change in whole VND, or null when a valuation or basis is missing.
+  int? get profit => tracksHoldingProfit && hasValuation && cost > 0
+      ? marketValue - cost
+      : null;
+  bool get isReceivable =>
+      kind == AssetKind.other && details['category'] == receivableCategory;
 
   bool get closed =>
       kind == AssetKind.debt ? marketValue == 0 : quantity == '0';
@@ -213,6 +239,7 @@ final class LedgerEntry {
     required this.date,
     this.cashDelta = 0,
     this.note = '',
+    this.category = '',
     this.positionId,
     this.accountId,
     this.targetAccountId,
@@ -231,6 +258,7 @@ final class LedgerEntry {
   final int cashDelta;
   final DateTime date;
   final String note;
+  final String category;
   final String? positionId;
   final String? accountId;
   final String? targetAccountId;
@@ -249,6 +277,7 @@ final class LedgerEntry {
     cashDelta: json['cashDelta'] as int,
     date: DateTime.parse(json['date'] as String),
     note: json['note'] as String,
+    category: json['category'] as String? ?? '',
     positionId: json['positionId'] as String?,
     accountId: json['accountId'] as String?,
     targetAccountId: json['targetAccountId'] as String?,
@@ -268,6 +297,7 @@ final class LedgerEntry {
     'cashDelta': cashDelta,
     'date': date.toIso8601String(),
     'note': note,
+    'category': category,
     'positionId': positionId,
     'accountId': accountId,
     'targetAccountId': targetAccountId,

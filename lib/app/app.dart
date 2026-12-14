@@ -14,7 +14,9 @@ class AssetOneApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'AssetOne',
     debugShowCheckedModeBanner: false,
-    theme: AppTheme.dark,
+    theme: AppTheme.light,
+    darkTheme: AppTheme.dark,
+    themeMode: ThemeMode.system,
     locale: const Locale('vi'),
     supportedLocales: const [Locale('vi'), Locale('en')],
     localizationsDelegates: GlobalMaterialLocalizations.delegates,

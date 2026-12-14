@@ -1,5 +1,5 @@
 {
   "APP_ENV": "production",
   "USE_DEMO_DATA": "false",
-  "API_BASE_URL": ""
+  "API_BASE_URL": "https://api.example.com"
 }

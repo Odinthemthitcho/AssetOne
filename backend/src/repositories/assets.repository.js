@@ -61,7 +61,7 @@ export async function findAssetsByUserId(userId) {
           av.created_at DESC
       ) latest
 
-      WHERE oc.user_id = @userId
+      WHERE oc.user_id = @userId AND a.status='active'
 
       ORDER BY a.created_at DESC;
     `);

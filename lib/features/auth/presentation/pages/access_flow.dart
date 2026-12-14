@@ -1,11 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../data/api_auth.dart';
-import '../../../../core/theme/app_colors.dart';
 import '../../data/local_auth.dart';
-
 
 class Brand extends StatelessWidget {
   const Brand({super.key, this.large = false});
@@ -17,15 +16,15 @@ class Brand extends StatelessWidget {
     children: [
       CircleAvatar(
         radius: large ? 24 : 17,
-        backgroundColor: AppColors.accent,
-        foregroundColor: AppColors.background,
+        backgroundColor: Theme.of(context).colorScheme.primary,
+        foregroundColor: Theme.of(context).colorScheme.onPrimary,
         child: Icon(Icons.layers_outlined, size: large ? 28 : 20),
       ),
       const SizedBox(width: 10),
       Text(
         'AssetOne',
         style: TextStyle(
-          color: AppColors.accent,
+          color: Theme.of(context).colorScheme.primary,
           fontSize: large ? 30 : 20,
           fontWeight: FontWeight.w700,
         ),
@@ -105,7 +104,7 @@ class _AssetOneIntroState extends State<AssetOneIntro> {
                           textAlign: TextAlign.center,
                           style: Theme.of(context).textTheme.headlineSmall
                               ?.copyWith(
-                                color: AppColors.accent,
+                                color: Theme.of(context).colorScheme.primary,
                                 fontWeight: FontWeight.w700,
                               ),
                         ),
@@ -113,8 +112,10 @@ class _AssetOneIntroState extends State<AssetOneIntro> {
                         Text(
                           slide.$3,
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: AppColors.mutedForeground,
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                             height: 1.5,
                           ),
                         ),
@@ -142,8 +143,10 @@ class _AssetOneIntroState extends State<AssetOneIntro> {
                                 height: 6,
                                 decoration: BoxDecoration(
                                   color: i == _index
-                                      ? AppColors.accent
-                                      : AppColors.border,
+                                      ? Theme.of(context).colorScheme.primary
+                                      : Theme.of(
+                                          context,
+                                        ).colorScheme.outlineVariant,
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                               ),
@@ -153,8 +156,10 @@ class _AssetOneIntroState extends State<AssetOneIntro> {
                         Text(
                           '0${_index + 1} / 03',
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            color: AppColors.mutedForeground,
+                          style: TextStyle(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -187,7 +192,9 @@ class _IntroArt extends StatelessWidget {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               border: Border.all(
-                color: AppColors.accent.withValues(alpha: .10),
+                color: Theme.of(
+                  context,
+                ).colorScheme.primary.withValues(alpha: .10),
               ),
             ),
           ),
@@ -195,17 +202,25 @@ class _IntroArt extends StatelessWidget {
           width: 96,
           height: 96,
           decoration: BoxDecoration(
-            color: AppColors.surface,
+            color: Theme.of(context).colorScheme.surface,
             borderRadius: BorderRadius.circular(28),
-            border: Border.all(color: AppColors.border),
+            border: Border.all(
+              color: Theme.of(context).colorScheme.outlineVariant,
+            ),
             boxShadow: [
               BoxShadow(
-                color: AppColors.accent.withValues(alpha: .10),
+                color: Theme.of(
+                  context,
+                ).colorScheme.primary.withValues(alpha: .10),
                 blurRadius: 32,
               ),
             ],
           ),
-          child: Icon(icon, size: 52, color: AppColors.accent),
+          child: Icon(
+            icon,
+            size: 52,
+            color: Theme.of(context).colorScheme.primary,
+          ),
         ),
       ],
     ),
@@ -217,11 +232,13 @@ class AssetOneWelcome extends StatelessWidget {
     required this.onLogin,
     required this.onRegister,
     required this.onExplore,
+    this.onUseLocal,
     super.key,
   });
   final VoidCallback onLogin;
   final VoidCallback onRegister;
   final VoidCallback onExplore;
+  final VoidCallback? onUseLocal;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -229,38 +246,48 @@ class AssetOneWelcome extends StatelessWidget {
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 480),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 22),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Spacer(flex: 5),
                 const Center(child: Brand(large: true)),
-                const SizedBox(height: 12),
-                const Text(
-                  'QUẢN LÝ TÀI SẢN TOÀN DIỆN',
+                const SizedBox(height: 18),
+                Text(
+                  'Tài sản, thu chi và khoản nợ của bạn',
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 10,
-                    letterSpacing: 3,
-                    color: AppColors.mutedForeground,
-                  ),
+                  style: Theme.of(context).textTheme.titleMedium,
                 ),
-                const Spacer(flex: 4),
+                const SizedBox(height: 32),
                 FilledButton(
                   onPressed: onLogin,
                   child: const Text('Đăng nhập'),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 12),
                 OutlinedButton(
                   onPressed: onRegister,
                   child: const Text('Tạo tài khoản'),
                 ),
-                const SizedBox(height: 6),
-                TextButton(
-                  onPressed: onExplore,
-                  child: const Text('Khám phá ngay'),
+                const SizedBox(height: 20),
+                Card(
+                  child: ListTile(
+                    leading: Icon(
+                      Icons.phone_android_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    title: const Text('Dùng ngay trên máy'),
+                    subtitle: const Text(
+                      'Sổ riêng trên thiết bị, không cần mạng hay mật khẩu.',
+                    ),
+                    onTap: onUseLocal ?? onExplore,
+                  ),
                 ),
+                if (onUseLocal != null)
+                  TextButton.icon(
+                    onPressed: onExplore,
+                    icon: const Icon(Icons.explore_outlined),
+                    label: const Text('Xem dữ liệu mẫu'),
+                  ),
               ],
             ),
           ),
@@ -380,8 +407,8 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
         case AccessMode.forgot:
           await _requestCode();
         case AccessMode.verify:
-          widget.auth.verify(_challenge!, _code.text);
-          _show(AccessMode.reset);
+          await widget.auth.verify(_challenge!, _code.text);
+          if (mounted) _show(AccessMode.reset);
         case AccessMode.reset:
           await widget.auth.resetPassword(_challenge!, _password.text);
           if (mounted) {
@@ -404,12 +431,12 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
       ),
       AccessMode.register => (
         'Đăng ký',
-        'Tạo hồ sơ trên thiết bị để bắt đầu quản lý tài sản.',
+        'Dùng email của bạn để tạo tài khoản AssetOne.',
         'Tạo tài khoản',
       ),
       AccessMode.forgot => (
         'Quên mật khẩu?',
-        'Nhập email của hồ sơ đã tạo trên thiết bị.',
+        'Nhập email đăng ký để nhận mã xác nhận.',
         'Tiếp theo',
       ),
       AccessMode.verify => (
@@ -419,7 +446,7 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
       ),
       AccessMode.reset => (
         'Đặt lại mật khẩu',
-        'Tạo mật khẩu mới cho hồ sơ trên thiết bị.',
+        'Tạo mật khẩu mới cho tài khoản của bạn.',
         'Lưu mật khẩu',
       ),
     };
@@ -452,7 +479,9 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
                   const SizedBox(height: 8),
                   Text(
                     description,
-                    style: const TextStyle(color: AppColors.mutedForeground),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
                   ),
                   const SizedBox(height: 24),
                   if (registration) ...[
@@ -508,10 +537,11 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
                       validator: (value) =>
                           (value!.isEmpty ||
                               (!login &&
-                                  (value.length < 8 || value.length > 128)))
+                                  (value.length < 8 ||
+                                      utf8.encode(value).length > 72)))
                           ? (login
                                 ? 'Nhập mật khẩu.'
-                                : 'Mật khẩu cần từ 8 đến 128 ký tự.')
+                                : 'Cần ít nhất 8 ký tự, tối đa 72 byte UTF-8.')
                           : null,
                     ),
                     if (!login) ...[
@@ -549,8 +579,10 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
                     ),
                   if (_mode == AccessMode.verify && challenge != null) ...[
                     SelectableText(
-                      'Mã thử trên thiết bị: ${challenge.demoCode}',
-                      style: const TextStyle(color: AppColors.accent),
+                      'Nếu tài khoản tồn tại, mã được gửi tới ${challenge.email}. Mã có hiệu lực 10 phút.',
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
@@ -591,7 +623,9 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
                   if (_notice case final notice?) ...[
                     Text(
                       notice,
-                      style: const TextStyle(color: AppColors.accent),
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
                     ),
                     const SizedBox(height: 10),
                   ],
@@ -601,11 +635,11 @@ class _AssetOneAccessPageState extends State<AssetOneAccessPage> {
                   ),
                   if (login || registration) ...[
                     const SizedBox(height: 20),
-                    const Text(
-                      'Hồ sơ cục bộ · Google và Facebook cần cấu hình dịch vụ đăng nhập.',
+                    Text(
+                      'Danh mục lưu trên máy. Bạn có thể sao lưu trong mục Cá nhân.',
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: AppColors.mutedForeground,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                         fontSize: 12,
                       ),
                     ),

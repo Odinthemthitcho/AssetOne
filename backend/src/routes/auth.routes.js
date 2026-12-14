@@ -1,227 +1,104 @@
-
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
+import { requireAuth } from '../middleware/auth.middleware.js';
+import { users } from '../repositories/users.repository.js';
+import {
+  isPasswordInput, matchesPassword, normalizedEmail, throttle, validPassword,
+} from '../services/credentials.js';
+import { createSessionService, isRefreshToken } from '../services/sessions.js';
+import { recoveryRoutes } from './recovery.routes.js';
 
-import { getPool, sql } from '../config/database.js';
+const invalidSession = (res) => res.status(401).json({
+  code: 'session_expired',
+  message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+});
+const failedCredentials = (res) => res.status(401).json({
+  message: 'Email hoặc mật khẩu không đúng.',
+});
 
-const router = Router();
+export function createAuthRoutes({
+  accounts = users, service = createSessionService(), auth = requireAuth,
+} = {}) {
+  const router = Router();
+  router.use('/reset', recoveryRoutes());
+  router.use(throttle(60));
+  const credentialsLimit = throttle(12);
 
-// POST /api/auth/register
-router.post('/register', async (req, res) => {
-  try {
+  router.post('/register', credentialsLimit, async (req, res) => {
     const { fullName, email, password } = req.body ?? {};
-
-    // 1. Validate input
-    if (
-      typeof fullName !== 'string' ||
-      typeof email !== 'string' ||
-      typeof password !== 'string'
-    ) {
+    const name = typeof fullName === 'string' ? fullName.trim() : '';
+    const address = normalizedEmail(email);
+    if (!name || name.length > 200 || !address || !validPassword(password)) {
       return res.status(400).json({
-        status: 'error',
-        message: 'Vui lòng nhập đầy đủ thông tin.',
+        message: 'Kiểm tra họ tên, email và mật khẩu từ 8 ký tự, tối đa 72 byte UTF-8.',
       });
     }
-
-    const name = fullName.trim();
-    const normalizedEmail = email.trim().toLowerCase();
-
-    if (!name || name.length > 200) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Họ tên không hợp lệ.',
-      });
-    }
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) ||
-        normalizedEmail.length > 320) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Email không hợp lệ.',
-      });
-    }
-
-    if (password.length < 8 || password.length > 128) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Mật khẩu phải từ 8 đến 128 ký tự.',
-      });
-    }
-
-    if (!process.env.JWT_SECRET) {
-      throw new Error('JWT_SECRET is not configured');
-    }
-
-    // 2. Hash password
     const passwordHash = await bcrypt.hash(password, 12);
-
-    // 3. Insert user into SQL Server
-    const pool = await getPool();
-
-    const result = await pool.request()
-      .input('email', sql.VarChar(320), normalizedEmail)
-      .input('fullName', sql.VarChar(200), name)
-      .input('passwordHash', sql.NVarChar(sql.MAX), passwordHash)
-      .query(`
-        INSERT INTO assetone.app_user (
-          email,
-          full_name,
-          password_hash
-        )
-        OUTPUT
-          INSERTED.user_id AS userId,
-          INSERTED.email AS email,
-          INSERTED.full_name AS fullName,
-          INSERTED.status AS status
-        VALUES (
-          @email,
-          @fullName,
-          @passwordHash
-        );
-      `);
-
-    const user = result.recordset[0];
-
-    // 4. Create access token
-    const accessToken = jwt.sign(
-      {
-        sub: user.userId,
-        email: user.email,
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: process.env.JWT_ACCESS_TOKEN_TTL || '15m',
-        issuer: 'assetone-api',
-        audience: 'assetone-mobile',
+    try {
+      const user = await accounts.create({ fullName: name, email: address, passwordHash });
+      const data = await service.issue(user, true);
+      return data ? res.status(201).json({ data }) : invalidSession(res);
+    } catch (error) {
+      const number = error.number ?? error.originalError?.info?.number;
+      if (number === 2601 || number === 2627) {
+        return res.status(409).json({ message: 'Email đã được đăng ký.' });
       }
-    );
-
-    // 5. Return result
-    return res.status(201).json({
-      status: 'success',
-      message: 'Đăng ký tài khoản thành công.',
-      data: {
-        user,
-        accessToken,
-      },
-    });
-
-  } catch (error) {
-    const errorNumber =
-      error.number ?? error.originalError?.info?.number;
-
-    // Duplicate email
-    if (errorNumber === 2601 || errorNumber === 2627) {
-      return res.status(409).json({
-        status: 'error',
-        message: 'Email đã được đăng ký.',
-      });
+      throw error;
     }
+  });
 
-    console.error('Register error:', error);
-
-    return res.status(500).json({
-      status: 'error',
-      message: 'Không thể đăng ký tài khoản.',
-    });
-  }
-});
-
-// POST /api/auth/login
-router.post('/login', async (req, res) => {
-  try {
-    const { email, password } = req.body ?? {};
-
-    if (
-      typeof email !== 'string' ||
-      typeof password !== 'string' ||
-      !email.trim() ||
-      !password
-    ) {
+  router.post('/login', credentialsLimit, async (req, res) => {
+    const { email, password, rememberMe } = req.body ?? {};
+    const address = normalizedEmail(email);
+    if (!address) {
+      return res.status(400).json({ code: 'invalid_login_email', message: 'Nhập email hợp lệ.' });
+    }
+    if (!isPasswordInput(password)) {
       return res.status(400).json({
-        status: 'error',
-        message: 'Vui lòng nhập email và mật khẩu.',
+        code: 'invalid_login_password',
+        message: typeof password === 'string' && password.length > 0
+          ? 'Mật khẩu vượt quá 72 byte UTF-8. Hãy nhập lại mật khẩu đã đăng ký.'
+          : 'Nhập mật khẩu.',
       });
     }
-
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const pool = await getPool();
-
-    const result = await pool.request()
-      .input('email', sql.VarChar(320), normalizedEmail)
-      .query(`
-        SELECT TOP (1)
-          user_id AS userId,
-          email,
-          full_name AS fullName,
-          password_hash AS passwordHash,
-          status
-        FROM assetone.app_user
-        WHERE email = @email;
-      `);
-
-    const user = result.recordset[0];
-
-    if (
-      !user ||
-      !user.passwordHash ||
-      !(await bcrypt.compare(password, user.passwordHash))
-    ) {
-      return res.status(401).json({
-        status: 'error',
-        message: 'Email hoặc mật khẩu không đúng.',
+    if (rememberMe !== undefined && typeof rememberMe !== 'boolean') {
+      return res.status(400).json({
+        code: 'invalid_login_options',
+        message: 'Tùy chọn Ghi nhớ không hợp lệ. Hãy thử đổi tùy chọn rồi đăng nhập lại.',
       });
     }
+    const user = await accounts.byEmail(address);
+    if (!await matchesPassword(password, user)) return failedCredentials(res);
+    const data = await service.issue(user, rememberMe === true);
+    return data ? res.json({ data }) : invalidSession(res);
+  });
 
-    if (user.status !== 'active') {
-      return res.status(403).json({
-        status: 'error',
-        message: 'Tài khoản hiện không hoạt động.',
-      });
+  router.post('/refresh', async (req, res) => {
+    const token = req.body?.refreshToken;
+    if (!isRefreshToken(token)) return invalidSession(res);
+    const data = await service.refresh(token);
+    return data ? res.json({ data }) : invalidSession(res);
+  });
+
+  router.post('/logout', async (req, res) => {
+    const token = req.body?.refreshToken;
+    if (isRefreshToken(token)) await service.revoke(token);
+    res.status(204).end();
+  });
+
+  router.post('/account/delete', auth, credentialsLimit, async (req, res) => {
+    const { password, confirm } = req.body ?? {};
+    if (confirm !== true || !isPasswordInput(password)) {
+      return res.status(400).json({ message: 'Nhập mật khẩu và xác nhận xóa tài khoản.' });
     }
-
-    if (!process.env.JWT_SECRET) {
-      throw new Error('JWT_SECRET is not configured');
+    const user = await accounts.byId(req.auth.userId);
+    if (!await matchesPassword(password, user)) {
+      return res.status(403).json({ message: 'Mật khẩu hiện tại không đúng.' });
     }
+    if (!await accounts.deleteAccount(user)) return invalidSession(res);
+    res.status(204).end();
+  });
+  return router;
+}
 
-    const accessToken = jwt.sign(
-      {
-        sub: user.userId,
-        email: user.email,
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: process.env.JWT_ACCESS_TOKEN_TTL || '15m',
-        issuer: 'assetone-api',
-        audience: 'assetone-mobile',
-      }
-    );
-
-    return res.json({
-      status: 'success',
-      message: 'Đăng nhập thành công.',
-      data: {
-        user: {
-          userId: user.userId,
-          email: user.email,
-          fullName: user.fullName,
-          status: user.status,
-        },
-        accessToken,
-      },
-    });
-
-  } catch (error) {
-    console.error('Login error:', error);
-
-    return res.status(500).json({
-      status: 'error',
-      message: 'Không thể đăng nhập.',
-    });
-  }
-});
-
-
-export default router;
+export default createAuthRoutes();

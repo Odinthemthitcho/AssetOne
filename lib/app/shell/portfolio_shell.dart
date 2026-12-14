@@ -1,13 +1,20 @@
+import 'dart:async';
+import '../../features/overview/planning_page.dart';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../core/network/api_client.dart';
+import '../../core/network/api_exception.dart';
+import '../../features/verification/verification_page.dart';
 import '../../features/accounts/presentation/pages/cash_accounts_page.dart';
 import '../../features/auth/data/local_auth.dart';
 import '../../features/overview/auxiliary_pages.dart';
 import '../../features/portfolio/data/portfolio_store.dart';
+import '../../features/portfolio/data/market_valuation.dart';
 import '../../features/portfolio/domain/portfolio_models.dart';
+import '../../features/portfolio/domain/investment_report.dart';
 import '../../features/portfolio/presentation/portfolio_category_page.dart';
 import '../../features/assets/domain/entities/asset_summary.dart';
 import '../../features/assets/presentation/controllers/assets_controller.dart';
@@ -19,31 +26,142 @@ class PortfolioShell extends StatefulWidget {
     required this.profile,
     required this.demo,
     required this.onSignOut,
+    this.onDeleteAccount,
     super.key,
     this.assetsController,
+    this.verificationApi,
   });
 
   final PortfolioStore store;
   final LocalProfile profile;
   final bool demo;
   final VoidCallback onSignOut;
+  final VoidCallback? onDeleteAccount;
   final AssetsController? assetsController;
+  final ApiClient? verificationApi;
 
   @override
   State<PortfolioShell> createState() => _PortfolioShellState();
 }
 
-class _PortfolioShellState extends State<PortfolioShell> {
+class _PortfolioShellState extends State<PortfolioShell>
+    with WidgetsBindingObserver {
   int _index = 0;
   PortfolioStore get _store => widget.store;
+
+  Timer? _marketTimer;
+  bool _marketBusy = false;
+  bool _foreground = true;
+  bool get _autoMarket => _store.autoMarket;
+  String? _marketStatus;
+
+  bool get _marketAvailable =>
+      widget.verificationApi != null && !widget.demo && !widget.profile.isGuest;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _foreground =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _marketTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (_autoMarket && _foreground) _requestMarketRefresh();
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _autoMarket && _foreground) _requestMarketRefresh();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground && _autoMarket) _requestMarketRefresh();
+  }
+
+  @override
+  void dispose() {
+    _marketTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  void _requestMarketRefresh() => unawaited(_refreshMarket());
+
+  void _selectTab(int index) {
+    setState(() => _index = index);
+    if (index == 1 && _autoMarket) _requestMarketRefresh();
+  }
+
+  Future<void> _refreshMarket() async {
+    if (!mounted || !_marketAvailable || _marketBusy || !_foreground) return;
+    setState(() {
+      _marketBusy = true;
+      _marketStatus = null;
+    });
+    try {
+      final result = await refreshPortfolioMarket(
+        _store,
+        widget.verificationApi!,
+        active: () => mounted && _foreground,
+      );
+      if (mounted) {
+        setState(
+          () => _marketStatus = result.updated + result.failed == 0
+              ? null
+              : '${result.updated} đã đồng bộ · ${result.failed} chưa lấy được giá',
+        );
+      }
+    } on ApiException catch (error) {
+      if (mounted) {
+        setState(() {
+          _marketStatus = error.statusCode == 401
+              ? 'Phiên đăng nhập đã hết hạn. Đăng nhập lại để đồng bộ.'
+              : 'Không đồng bộ được. Giữ nguyên dữ liệu.';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _marketStatus =
+              'Không đồng bộ được. Giữ nguyên dữ liệu đã ghi nhận.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _marketBusy = false);
+    }
+  }
 
   void _push(Widget page) =>
       Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => page));
 
-  void _openAccounts() => _push(CashAccountsPage(store: _store));
+  void _openAccounts() => _push(
+    CashAccountsPage(store: _store, verificationApi: widget.verificationApi),
+  );
 
-  void _showCategory(AssetKind kind) =>
-      _push(PortfolioCategoryPage(store: _store, kind: kind));
+  void _showCategory(AssetKind kind) => _push(
+    PortfolioCategoryPage(
+      store: _store,
+      kind: kind,
+      verificationApi: widget.verificationApi,
+    ),
+  );
+
+  Future<void> _search() async {
+    final found = await showSearch<Position?>(
+      context: context,
+      delegate: _FindPosition(_store),
+    );
+    if (found != null && mounted) {
+      _push(
+        PortfolioPositionPage(
+          store: _store,
+          positionId: found.id,
+          verificationApi: widget.verificationApi,
+        ),
+      );
+    }
+  }
 
   Future<void> _create() async {
     final kind = await showModalBottomSheet<AssetKind>(
@@ -63,9 +181,28 @@ class _PortfolioShellState extends State<PortfolioShell> {
                 title: const Text('Tài khoản'),
                 onTap: () {
                   Navigator.pop(context);
-                  _push(CashAccountsPage(store: _store, startCreating: true));
+                  _push(
+                    CashAccountsPage(
+                      store: _store,
+                      startCreating: true,
+                      verificationApi: widget.verificationApi,
+                    ),
+                  );
                 },
               ),
+              for (final action in [
+                CashAction.expense,
+                CashAction.income,
+                if (_store.accounts.length >= 2) CashAction.transfer,
+              ])
+                ListTile(
+                  leading: Icon(action.icon),
+                  title: Text(action.label),
+                  onTap: () {
+                    Navigator.pop(context);
+                    openCashAction(this.context, _store, action);
+                  },
+                ),
               for (final kind in AssetKind.values)
                 ListTile(
                   leading: Icon(_kindIcon(kind)),
@@ -79,111 +216,246 @@ class _PortfolioShellState extends State<PortfolioShell> {
       ),
     );
     if (kind != null && mounted) {
-      _push(PortfolioFormPage(store: _store, kind: kind));
+      _push(
+        PortfolioFormPage(
+          store: _store,
+          kind: kind,
+          verificationApi: widget.verificationApi,
+        ),
+      );
     }
   }
 
   @override
-  Widget build(BuildContext context) {
-    final title = ['Tài sản', 'Thị trường', 'Giao dịch', 'Cá nhân'][_index];
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) =>
+        _shell(context, wide: constraints.maxWidth >= 840),
+  );
+
+  Widget _shell(BuildContext context, {required bool wide}) {
+    final title = ['AssetOne', 'Thị trường', 'Giao dịch', 'Cá nhân'][_index];
     return Scaffold(
       appBar: AppBar(
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           if (_index == 0) ...[
             IconButton(
-              tooltip: 'Nhắc hạn',
-              onPressed: () => _push(AssetOneRemindersPage(store: _store)),
-              icon: const Icon(Icons.notifications_none),
+              tooltip: 'Tìm tài sản',
+              onPressed: _search,
+              icon: const Icon(Icons.search_rounded),
             ),
             IconButton(
-              tooltip: 'Tài khoản',
-              onPressed: _openAccounts,
-              icon: const Icon(Icons.account_balance_wallet_outlined),
+              tooltip: 'Trung tâm xác minh',
+              icon: const Icon(Icons.verified_user_outlined),
+              onPressed: () => _push(
+                VerificationCenterPage(
+                  store: _store,
+                  api: widget.verificationApi,
+                ),
+              ),
+            ),
+            ListenableBuilder(
+              listenable: _store,
+              builder: (context, _) => IconButton(
+                tooltip: 'Nhắc hạn',
+                onPressed: () => _push(
+                  AssetOneRemindersPage(
+                    store: _store,
+                    api: widget.verificationApi,
+                  ),
+                ),
+                icon: Badge(
+                  isLabelVisible: _store.reminders.isNotEmpty,
+                  child: const Icon(Icons.notifications_none_rounded),
+                ),
+              ),
             ),
             const SizedBox(width: 6),
           ],
         ],
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 780),
-          child: IndexedStack(
-            index: _index,
-            children: [
-              _Dashboard(
-                store: _store,
-                demo: widget.demo,
-                assetsController: widget.assetsController,
-                onAccounts: _openAccounts,
-                onCategory: _showCategory,
-                onActivity: () => setState(() => _index = 2),
+      body: Row(
+        children: [
+          if (wide)
+            NavigationRail(
+              selectedIndex: _index,
+              onDestinationSelected: _selectTab,
+              labelType: NavigationRailLabelType.all,
+              leading: IconButton.filled(
+                tooltip: 'Tạo',
+                onPressed: _create,
+                icon: const Icon(Icons.add),
               ),
-              AssetOneMarketPage(store: _store),
-              AssetOneActivityPage(store: _store),
-              AssetOneProfilePage(
-                store: _store,
-                name: widget.profile.name,
-                email: widget.profile.email,
-                isGuest: widget.profile.isGuest,
-                onSignOut: widget.onSignOut,
-                onOpenAccounts: _openAccounts,
-              ),
-            ],
-          ),
-        ),
-      ),
-      bottomNavigationBar: SafeArea(
-        top: false,
-        child: Material(
-          color: AppColors.surface,
-          child: SizedBox(
-            height: 62,
-            child: Row(
-              children: [
-                _tab(0, Icons.layers_outlined, 'Tài sản'),
-                _tab(1, Icons.show_chart, 'Thị trường'),
-                Expanded(
-                  child: Center(
-                    child: IconButton.filled(
-                      tooltip: 'Tạo',
-                      onPressed: _create,
-                      icon: const Icon(Icons.add),
-                    ),
-                  ),
+              destinations: const [
+                NavigationRailDestination(
+                  icon: Icon(Icons.layers_outlined),
+                  label: Text('Tài sản'),
                 ),
-                _tab(2, Icons.swap_horiz, 'Giao dịch'),
-                _tab(3, Icons.person_outline, 'Cá nhân'),
+                NavigationRailDestination(
+                  icon: Icon(Icons.show_chart),
+                  label: Text('Thị trường'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.swap_horiz),
+                  label: Text('Giao dịch'),
+                ),
+                NavigationRailDestination(
+                  icon: Icon(Icons.person_outline),
+                  label: Text('Cá nhân'),
+                ),
               ],
             ),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 780),
+                child: IndexedStack(
+                  index: _index,
+                  children: [
+                    _Dashboard(
+                      store: _store,
+                      demo: widget.demo,
+                      assetsController: widget.assetsController,
+                      onAccounts: _openAccounts,
+                      onCategory: _showCategory,
+                      onActivity: () => setState(() => _index = 2),
+                      onReminders: () => _push(
+                        AssetOneRemindersPage(
+                          store: _store,
+                          api: widget.verificationApi,
+                        ),
+                      ),
+                      market: !_marketAvailable
+                          ? null
+                          : Card(
+                              child: Column(
+                                children: [
+                                  ListTile(
+                                    leading: IconButton(
+                                      tooltip: 'Đồng bộ giá thị trường',
+                                      onPressed: _marketBusy
+                                          ? null
+                                          : _requestMarketRefresh,
+                                      icon: const Icon(Icons.sync),
+                                    ),
+                                    title: const Text('Tự cập nhật giá'),
+                                    subtitle: Text(
+                                      _marketStatus ??
+                                          'Mỗi 5 phút khi mở ứng dụng',
+                                    ),
+                                    trailing: Switch(
+                                      value: _autoMarket,
+                                      onChanged: (value) async {
+                                        try {
+                                          await _store.setAutoMarket(value);
+                                          if (mounted) {
+                                            setState(() {});
+                                            if (value) _requestMarketRefresh();
+                                          }
+                                        } catch (_) {
+                                          if (mounted) {
+                                            setState(
+                                              () => _marketStatus =
+                                                  'Không lưu được tùy chọn.',
+                                            );
+                                          }
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                  if (_marketBusy)
+                                    const LinearProgressIndicator(),
+                                ],
+                              ),
+                            ),
+                    ),
+                    AssetOneMarketPage(
+                      store: _store,
+                      api: _marketAvailable && _index == 1
+                          ? widget.verificationApi
+                          : null,
+                      onRefreshPrices: _marketAvailable && _index == 1
+                          ? _requestMarketRefresh
+                          : null,
+                      refreshingPrices: _marketBusy,
+                      priceStatus: _marketStatus,
+                    ),
+                    AssetOneActivityPage(store: _store),
+                    AssetOneProfilePage(
+                      store: _store,
+                      api: widget.verificationApi,
+                      name: widget.profile.name,
+                      email: widget.profile.email,
+                      isGuest: widget.profile.isGuest,
+                      onSignOut: widget.onSignOut,
+                      onDeleteAccount: widget.onDeleteAccount,
+                      onOpenAccounts: _openAccounts,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        ),
+        ],
       ),
+      bottomNavigationBar: wide
+          ? null
+          : SafeArea(
+              top: false,
+              child: Material(
+                color: Theme.of(context).colorScheme.surface,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      _tab(0, Icons.layers_outlined, 'Tài sản'),
+                      _tab(1, Icons.show_chart, 'Thị trường'),
+                      Expanded(
+                        child: Center(
+                          heightFactor: 1,
+                          child: IconButton.filled(
+                            tooltip: 'Tạo',
+                            onPressed: _create,
+                            icon: const Icon(Icons.add),
+                          ),
+                        ),
+                      ),
+                      _tab(2, Icons.swap_horiz, 'Giao dịch'),
+                      _tab(3, Icons.person_outline, 'Cá nhân'),
+                    ],
+                  ),
+                ),
+              ),
+            ),
     );
   }
 
   Widget _tab(int index, IconData icon, String label) {
-    final color = index == _index
-        ? AppColors.accent
-        : AppColors.mutedForeground;
+    final colors = Theme.of(context).colorScheme;
+    final color = index == _index ? colors.primary : colors.onSurfaceVariant;
     return Expanded(
       child: Semantics(
         selected: index == _index,
         button: true,
         child: InkWell(
-          onTap: () => setState(() => _index = index),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, color: color, size: 22),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                style: TextStyle(color: color, fontSize: 10),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+          onTap: () => _selectTab(index),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, color: color, size: 22),
+                const SizedBox(height: 4),
+                Text(
+                  label,
+                  textAlign: TextAlign.center,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.labelSmall?.copyWith(color: color),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -238,6 +510,8 @@ class _Dashboard extends StatelessWidget {
     required this.onAccounts,
     required this.onCategory,
     required this.onActivity,
+    required this.onReminders,
+    this.market,
     this.assetsController,
   });
 
@@ -247,6 +521,8 @@ class _Dashboard extends StatelessWidget {
   final VoidCallback onAccounts;
   final ValueChanged<AssetKind> onCategory;
   final VoidCallback onActivity;
+  final VoidCallback onReminders;
+  final Widget? market;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -276,27 +552,8 @@ class _Dashboard extends StatelessWidget {
                 .toList(growable: false)
           : const <AssetSummary>[];
 
-      // Chỉ cộng VND; không tự quy đổi ngoại tệ khi chưa có tỷ giá.
-      final serverAssets = serverAssetsForDisplay
-          .where((asset) => asset.currencyCode.trim().toUpperCase() == 'VND')
-          .toList(growable: false);
-
-      final serverAssetsTotal = serverAssets.fold<_ExactVndAmount>(
-        _ExactVndAmount.zero,
-        (sum, asset) {
-          final amount = _ExactVndAmount.tryParse(asset.value);
-          return amount == null ? sum : sum + amount;
-        },
-      );
-
-      final combinedAssets =
-          _ExactVndAmount.fromInt(totals.assets) + serverAssetsTotal;
-      final combinedNetWorth =
-          combinedAssets - _ExactVndAmount.fromInt(totals.debts);
-
-      String moneyExact(_ExactVndAmount amount) =>
-          hidden ? '••••••' : amount.formatVnd();
-
+      final localAssets = _ExactVndAmount.fromInt(totals.assets);
+      final investment = InvestmentReport.read(store.positions, store.activity);
       final now = DateTime.now();
       final month = store.activity.where(
         (entry) =>
@@ -306,10 +563,13 @@ class _Dashboard extends StatelessWidget {
       );
       final income = month
           .where((e) => e.cashDelta > 0)
-          .fold<int>(0, (sum, e) => sum + e.cashDelta);
+          .fold(BigInt.zero, (sum, e) => sum + BigInt.from(e.cashDelta));
       final expense = month
           .where((e) => e.cashDelta < 0)
-          .fold<int>(0, (sum, e) => sum - e.cashDelta);
+          .fold(BigInt.zero, (sum, e) => sum - BigInt.from(e.cashDelta));
+
+      String amount(BigInt value) =>
+          hidden ? '••••••' : InvestmentReport.formatVnd(value);
 
       final allocation = <(String, _ExactVndAmount)>[
         for (final (index, group) in _groups.indexed.take(6))
@@ -323,16 +583,6 @@ class _Dashboard extends StatelessWidget {
             ),
           ),
       ];
-      if (serverAssetsTotal.isPositive) {
-        allocation.add(('Tài sản từ máy chủ', serverAssetsTotal));
-      }
-
-      final hasUnconvertedCurrency =
-          !demo &&
-          serverAssetsForDisplay.any(
-            (asset) => asset.currencyCode.trim().toUpperCase() != 'VND',
-          );
-
       Future<void> toggle() async {
         try {
           await store.setBalanceHidden(!hidden);
@@ -349,94 +599,192 @@ class _Dashboard extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
         children: [
           if (demo)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 10),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
               child: Text(
                 'DỮ LIỆU MINH HỌA · DANH MỤC KHÁCH',
                 style: TextStyle(
                   fontSize: 10,
-                  color: AppColors.mutedForeground,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                   letterSpacing: 1,
                 ),
               ),
             ),
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'TỔNG GIÁ TRỊ TÀI SẢN RÒNG',
-                  style: TextStyle(
-                    fontSize: 11,
-                    letterSpacing: 1.2,
-                    color: AppColors.mutedForeground,
+          Container(
+            padding: const EdgeInsets.fromLTRB(18, 8, 16, 18),
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                colors: [
+                  Theme.of(context).colorScheme.primaryContainer,
+                  Theme.of(context).colorScheme.surface,
+                ],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: Theme.of(context).colorScheme.outlineVariant,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'TÀI SẢN RÒNG',
+                        style: TextStyle(
+                          fontSize: 11,
+                          letterSpacing: 1.2,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: hidden ? 'Hiện số dư' : 'Ẩn số dư',
+                      onPressed: store.busy ? null : toggle,
+                      icon: Icon(
+                        hidden
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  money(totals.netWorth),
+                  style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-              ),
-              IconButton(
-                tooltip: hidden ? 'Hiện số dư' : 'Ẩn số dư',
-                onPressed: store.busy ? null : toggle,
-                icon: Icon(
-                  hidden
-                      ? Icons.visibility_off_outlined
-                      : Icons.visibility_outlined,
+                if (!hidden && history.length > 1)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: SizedBox(
+                      height: 40,
+                      child: CustomPaint(
+                        painter: _NetWorthChart(
+                          history,
+                          Theme.of(context).colorScheme.primary,
+                          Theme.of(context).colorScheme.outlineVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 16),
+                Wrap(
+                  spacing: 20,
+                  runSpacing: 8,
+                  children: [
+                    _line('Tổng tài sản', money(totals.assets)),
+                    _line('Dư nợ', money(totals.debts)),
+                  ],
                 ),
-              ),
-            ],
-          ),
-          Text(
-            moneyExact(combinedNetWorth),
-            style: Theme.of(context).textTheme.headlineMedium?.copyWith(
-              color: AppColors.accent,
-              fontWeight: FontWeight.w700,
+                if (assetsController != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Tính theo sổ trên thiết bị',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+              ],
             ),
           ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 20,
-            runSpacing: 8,
-            children: [
-              _line('Tổng tài sản', moneyExact(combinedAssets)),
-              _line('Dư nợ', money(totals.debts)),
-            ],
-          ),
-          if (!demo && assetsController != null)
-            const Padding(
-              padding: EdgeInsets.only(top: 6, bottom: 10),
-              child: Text(
-                'Tổng tài sản gồm dữ liệu cục bộ và tài sản VND từ API; dư nợ hiện chỉ lấy từ dữ liệu cục bộ.',
-                style: TextStyle(
-                  color: AppColors.mutedForeground,
-                  fontSize: 11,
+          const SizedBox(height: 6),
+          QuickActions(store: store, onAccounts: onAccounts),
+          if (store.accounts.isEmpty)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.add_card),
+                title: const Text('Tạo tài khoản đầu tiên'),
+                subtitle: const Text(
+                  'Ghi số dư ban đầu để bắt đầu theo dõi thu chi.',
                 ),
+                onTap: () => openCashAction(context, store, CashAction.create),
               ),
             ),
-          const SizedBox(height: 16),
-          if (!demo && assetsController != null)
+          if (store.reminders.isNotEmpty &&
+              store.reminders.first.dueDate.isBefore(
+                DateTime(now.year, now.month, now.day + 8),
+              ))
+            Card(
+              child: ListTile(
+                leading: const Icon(
+                  Icons.event_available,
+                  color: Color(0xffffc782),
+                ),
+                title: Text(store.reminders.first.title),
+                subtitle: Text(
+                  '${store.reminders.first.dueDate.isBefore(DateUtils.dateOnly(now)) ? "Quá hạn" : "Đến hạn"} · ${MaterialLocalizations.of(context).formatShortDate(store.reminders.first.dueDate)}',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: onReminders,
+              ),
+            ),
+          SpendingPanel(store: store, plan: store.planFor(now)),
+          ?market,
+          const SizedBox(height: 8),
+          if (!demo &&
+              assetsController != null &&
+              (serverAssetsForDisplay.isNotEmpty ||
+                  assetsController!.failure != null))
             _serverAssetsPanel(
               context,
               hidden: hidden,
               items: serverAssetsForDisplay,
             ),
-          if (hasUnconvertedCurrency)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 12),
-              child: Text(
-                'Tài sản ngoại tệ được hiển thị riêng và chưa cộng vào tổng tài sản vì chưa có tỷ giá quy đổi.',
-                style: TextStyle(
-                  color: AppColors.mutedForeground,
-                  fontSize: 11,
+          _panel(context, 'Danh mục của tôi', [
+            for (final (i, g) in _groups.indexed)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                shape: const Border(),
+                collapsedShape: const Border(),
+                title: Text(
+                  g.$1,
+                  style: Theme.of(context).textTheme.bodyMedium,
                 ),
+                subtitle: Text(
+                  money(
+                    g.$2.fold<int>(
+                      i == 1 ? totals.cash : 0,
+                      (sum, k) => sum + (totals.byKind[k] ?? 0),
+                    ),
+                  ),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+                children: [
+                  if (i == 1)
+                    _item(
+                      icon: Icons.account_balance_wallet_outlined,
+                      title: 'Tài khoản',
+                      value: money(totals.cash),
+                      onTap: onAccounts,
+                    ),
+                  for (final k in g.$2)
+                    _item(
+                      icon: _kindIcon(k),
+                      title: k.label,
+                      value: money(totals.byKind[k] ?? 0),
+                      onTap: () => onCategory(k),
+                    ),
+                ],
               ),
-            ),
+          ]),
           _panel(context, 'Phân bổ danh mục', [
-            if (combinedAssets.isPositive && !hidden) ...[
+            if (localAssets.isPositive && !hidden) ...[
               Center(
                 child: SizedBox.square(
                   dimension: 132,
                   child: CustomPaint(
                     painter: _AllocationChart(
                       allocation
-                          .map((item) => item.$2.ratioOf(combinedAssets))
+                          .map((item) => item.$2.ratioOf(localAssets))
                           .toList(),
                     ),
                     child: Center(
@@ -463,7 +811,12 @@ class _Dashboard extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(child: Text(item.$1)),
                         Text(
-                          '${(item.$2.ratioOf(combinedAssets) * 100).toStringAsFixed(1)}%',
+                          InvestmentReport.formatPercentage(
+                            InvestmentReport.percentageBasisPoints(
+                              item.$2.coefficient,
+                              localAssets.coefficient,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -476,21 +829,61 @@ class _Dashboard extends StatelessWidget {
               spacing: 18,
               runSpacing: 12,
               children: [
-                _line('Tiền vào', money(income)),
-                _line('Tiền ra', money(expense)),
-                _line('Dòng tiền ròng', money(income - expense)),
+                _line('Tiền vào', amount(income)),
+                _line('Tiền ra', amount(expense)),
+                _line('Dòng tiền ròng', amount(income - expense)),
               ],
             ),
           ]),
+          if (investment.basis > BigInt.zero ||
+              investment.unknownExits > 0 ||
+              investment.unknownPositions > 0)
+            _panel(context, 'Hiệu quả tài sản', [
+              Wrap(
+                spacing: 18,
+                runSpacing: 12,
+                children: [
+                  _line('Lãi/lỗ đã thực hiện', amount(investment.realized)),
+                  _line(
+                    'Lãi/lỗ chưa thực hiện',
+                    switch (investment.unrealized) {
+                      final value? => amount(value),
+                      _ => hidden ? '••••••' : 'Chưa đủ dữ liệu',
+                    },
+                  ),
+                  if (investment.returnBasisPoints case final rate?)
+                    _line(
+                      'Lợi nhuận trên giá vốn',
+                      hidden
+                          ? '••••••'
+                          : InvestmentReport.formatPercentage(rate),
+                    ),
+                ],
+              ),
+              if (investment.unknownExits > 0)
+                Text(
+                  '${investment.unknownExits} giao dịch cũ chưa có giá vốn để tính tỷ suất.',
+                ),
+              if (investment.unknownPositions > 0)
+                Text(
+                  '${investment.unknownPositions} tài sản còn thiếu định giá hoặc giá vốn.',
+                ),
+            ]),
           if (!hidden && history.length > 1)
-            _panel(context, 'Biến động tài sản ròng', [
+            _panel(context, 'Tài sản ròng trên thiết bị', [
               Semantics(
                 label:
                     'Từ ${money(history.first.netWorth)} đến ${money(history.last.netWorth)}',
                 child: SizedBox(
                   width: double.infinity,
                   height: 96,
-                  child: CustomPaint(painter: _NetWorthChart(history)),
+                  child: CustomPaint(
+                    painter: _NetWorthChart(
+                      history,
+                      Theme.of(context).colorScheme.primary,
+                      Theme.of(context).colorScheme.outlineVariant,
+                    ),
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
@@ -509,26 +902,6 @@ class _Dashboard extends StatelessWidget {
                   ),
                 ],
               ),
-            ]),
-          for (final (index, group) in _groups.indexed)
-            _panel(context, group.$1, [
-              if (index == 1)
-                _item(
-                  icon: Icons.account_balance_wallet_outlined,
-                  title: 'Tài khoản',
-                  value: money(totals.cash),
-                  onTap: onAccounts,
-                ),
-              for (final kind in group.$2)
-                _item(
-                  icon: _kindIcon(kind),
-                  title: kind.label,
-                  value: money(
-                    (totals.byKind[kind] ?? 0) *
-                        (kind == AssetKind.debt ? -1 : 1),
-                  ),
-                  onTap: () => onCategory(kind),
-                ),
             ]),
           _panel(
             context,
@@ -602,9 +975,9 @@ class _Dashboard extends StatelessWidget {
         content.add(
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(
+            leading: Icon(
               Icons.account_balance_wallet_outlined,
-              color: AppColors.accent,
+              color: Theme.of(context).colorScheme.primary,
             ),
             title: Text(
               asset.name,
@@ -612,7 +985,11 @@ class _Dashboard extends StatelessWidget {
             ),
             subtitle: Text(asset.assetTypeCode),
             trailing: Text(
-              hidden ? '••••••' : '$formattedValue ${asset.currencyCode}',
+              hidden
+                  ? '••••••'
+                  : !asset.hasValuation
+                  ? 'Chưa định giá'
+                  : '$formattedValue ${asset.currencyCode}',
               textAlign: TextAlign.end,
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
@@ -629,7 +1006,9 @@ class _Dashboard extends StatelessWidget {
       content.add(
         Text(
           controller.failure!.message,
-          style: const TextStyle(color: AppColors.mutedForeground),
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
         ),
       );
     }
@@ -649,10 +1028,7 @@ class _Dashboard extends StatelessWidget {
   Widget _line(String label, String value) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(
-        label,
-        style: const TextStyle(color: AppColors.mutedForeground, fontSize: 12),
-      ),
+      Text(label, style: const TextStyle(fontSize: 12)),
       const SizedBox(height: 3),
       Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
     ],
@@ -701,15 +1077,10 @@ class _Dashboard extends StatelessWidget {
     minTileHeight: 44,
     contentPadding: EdgeInsets.zero,
     minLeadingWidth: 20,
-    leading: Icon(icon, size: 20, color: AppColors.accent),
+    leading: Icon(icon, size: 20),
     title: Text(title),
-    trailing: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(value, style: const TextStyle(fontSize: 12)),
-        const Icon(Icons.chevron_right, size: 18),
-      ],
-    ),
+    subtitle: Text(value),
+    trailing: const Icon(Icons.chevron_right, size: 18),
     onTap: onTap,
   );
 }
@@ -742,7 +1113,9 @@ class _AllocationChart extends CustomPainter {
 }
 
 class _NetWorthChart extends CustomPainter {
-  const _NetWorthChart(this.history);
+  const _NetWorthChart(this.history, this.line, this.grid);
+  final Color line;
+  final Color grid;
   final List<PortfolioSnapshot> history;
 
   @override
@@ -770,15 +1143,11 @@ class _NetWorthChart extends CustomPainter {
         path.lineTo(x, y);
       }
     }
-    canvas.drawLine(
-      chart.bottomLeft,
-      chart.bottomRight,
-      Paint()..color = AppColors.border,
-    );
+    canvas.drawLine(chart.bottomLeft, chart.bottomRight, Paint()..color = grid);
     canvas.drawPath(
       path,
       Paint()
-        ..color = AppColors.accent
+        ..color = line
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2
         ..strokeJoin = StrokeJoin.round,
@@ -787,7 +1156,9 @@ class _NetWorthChart extends CustomPainter {
 
   @override
   bool shouldRepaint(_NetWorthChart oldDelegate) =>
-      oldDelegate.history != history;
+      oldDelegate.history != history ||
+      oldDelegate.line != line ||
+      oldDelegate.grid != grid;
 }
 
 /// Exact decimal arithmetic for API-backed VND values.
@@ -795,7 +1166,6 @@ class _NetWorthChart extends CustomPainter {
 final class _ExactVndAmount {
   const _ExactVndAmount._(this.coefficient, this.scale);
 
-  static final zero = _ExactVndAmount._(BigInt.zero, 0);
   static final _decimalPattern = RegExp(r'^(0|[1-9]\d*)(?:\.(\d+))?$');
 
   final BigInt coefficient;
@@ -818,24 +1188,6 @@ final class _ExactVndAmount {
   }
 
   static BigInt _pow10(int exponent) => BigInt.from(10).pow(exponent);
-
-  _ExactVndAmount operator +(_ExactVndAmount other) {
-    final targetScale = scale > other.scale ? scale : other.scale;
-    return _ExactVndAmount._(
-      coefficient * _pow10(targetScale - scale) +
-          other.coefficient * _pow10(targetScale - other.scale),
-      targetScale,
-    );
-  }
-
-  _ExactVndAmount operator -(_ExactVndAmount other) {
-    final targetScale = scale > other.scale ? scale : other.scale;
-    return _ExactVndAmount._(
-      coefficient * _pow10(targetScale - scale) -
-          other.coefficient * _pow10(targetScale - other.scale),
-      targetScale,
-    );
-  }
 
   bool get isPositive => coefficient > BigInt.zero;
 
@@ -874,4 +1226,56 @@ final class _ExactVndAmount {
   }
 
   String formatVnd() => '${formatNumber()} đ';
+}
+
+class _FindPosition extends SearchDelegate<Position?> {
+  _FindPosition(this.store) : super(searchFieldLabel: 'Tên, mã, loại tài sản');
+  final PortfolioStore store;
+  @override
+  List<Widget> buildActions(BuildContext context) => [
+    if (query.isNotEmpty)
+      IconButton(
+        tooltip: 'Xóa',
+        onPressed: () => query = '',
+        icon: const Icon(Icons.close),
+      ),
+  ];
+  @override
+  Widget buildLeading(BuildContext context) =>
+      BackButton(onPressed: () => close(context, null));
+  @override
+  Widget buildResults(BuildContext context) => buildSuggestions(context);
+  @override
+  Widget buildSuggestions(BuildContext context) {
+    final list = store.positions
+        .where(
+          (p) => '${p.name} ${p.symbol} ${p.kind.label}'.toLowerCase().contains(
+            query.trim().toLowerCase(),
+          ),
+        )
+        .toList();
+    if (list.isEmpty) {
+      return const Center(child: Text('Không tìm thấy hồ sơ trên thiết bị.'));
+    }
+    return ListView.builder(
+      itemCount: list.length,
+      itemBuilder: (context, i) {
+        final p = list[i];
+        return ListTile(
+          leading: Icon(_kindIcon(p.kind)),
+          title: Text(p.name),
+          subtitle: Text(
+            [
+              p.kind.label,
+              if (p.symbol.isNotEmpty) p.symbol,
+              if (p.closed) 'Đã đóng',
+              if (!store.balanceHidden)
+                PortfolioAmounts.formatVnd(p.marketValue),
+            ].join(' · '),
+          ),
+          onTap: () => close(context, p),
+        );
+      },
+    );
+  }
 }

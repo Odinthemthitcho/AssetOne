@@ -5,35 +5,79 @@ final class _PortfolioState {
     this.nextSequence = 1,
     this.isDemo = false,
     this.balanceHidden = false,
+    this.autoMarket = true,
+    Map<String, int>? budgets,
+    Map<String, int>? savingsGoals,
     List<Position>? positions,
     List<CashAccount>? accounts,
     List<LedgerEntry>? entries,
     List<PortfolioSnapshot>? history,
     Set<String>? dismissedReminders,
-  }) : positions = positions ?? [],
+    Map<String, List<MarketObservation>>? marketHistory,
+  }) : budgets = budgets ?? {},
+       savingsGoals = savingsGoals ?? {},
+       positions = positions ?? [],
        accounts = accounts ?? [],
        entries = entries ?? [],
        history = history ?? [],
-       dismissedReminders = dismissedReminders ?? {};
+       dismissedReminders = dismissedReminders ?? {},
+       marketHistory = marketHistory ?? {};
 
   int nextSequence;
   final bool isDemo;
   bool balanceHidden;
+  bool autoMarket;
+  final Map<String, int> budgets;
+  final Map<String, int> savingsGoals;
   final List<Position> positions;
   final List<CashAccount> accounts;
   final List<LedgerEntry> entries;
   final List<PortfolioSnapshot> history;
   final Set<String> dismissedReminders;
+  final Map<String, List<MarketObservation>> marketHistory;
+
+  void rememberQuote(MarketQuote quote) {
+    final key = '${quote.kind.name}:${quote.symbol}';
+    final point = MarketObservation.quote(quote);
+    final points = marketHistory[key] ?? <MarketObservation>[];
+    if (points.any(
+      (p) =>
+          p.date == point.date &&
+          p.price == point.price &&
+          p.source == point.source,
+    )) {
+      return;
+    }
+    marketHistory[key] = observationsInRange(
+      [...points, point],
+      90,
+      DateTime.now(),
+    );
+    if (marketHistory[key]!.length > 500) {
+      marketHistory[key] = marketHistory[key]!.sublist(
+        marketHistory[key]!.length - 500,
+      );
+    }
+    if (marketHistory.length > 100) {
+      marketHistory.remove(marketHistory.keys.first);
+    }
+  }
 
   _PortfolioState copy() => _PortfolioState(
     nextSequence: nextSequence,
     isDemo: isDemo,
     balanceHidden: balanceHidden,
+    autoMarket: autoMarket,
+    budgets: Map.of(budgets),
+    savingsGoals: Map.of(savingsGoals),
     positions: List.of(positions),
     accounts: List.of(accounts),
     entries: List.of(entries),
     history: List.of(history),
     dismissedReminders: Set.of(dismissedReminders),
+    marketHistory: marketHistory.map(
+      (key, value) => MapEntry(key, List.of(value)),
+    ),
   );
 
   factory _PortfolioState.fromJson(Map<String, dynamic> source) {
@@ -44,10 +88,35 @@ final class _PortfolioState {
     }
     List<T> readList<T>(String key, T Function(Map<String, dynamic>) read) =>
         (source[key] as List).cast<Map<String, dynamic>>().map(read).toList();
+    final quotes = <String, List<MarketObservation>>{};
+    final rawQuotes = source['marketHistory'];
+    if (rawQuotes is Map) {
+      for (final item in rawQuotes.entries) {
+        if (item.key is! String || item.value is! List) continue;
+        final list = <MarketObservation>[];
+        for (final row in item.value as List) {
+          if (row is! Map) continue;
+          final point = MarketObservation.read(
+            row,
+            row['source']?.toString() ?? '',
+          );
+          if (point != null) list.add(point);
+        }
+        quotes[item.key as String] = observationsInRange(
+          list,
+          90,
+          DateTime.now(),
+        );
+      }
+    }
     return _PortfolioState(
+      marketHistory: quotes,
       nextSequence: source['nextSequence'] as int,
       isDemo: source['isDemo'] as bool? ?? false,
       balanceHidden: source['balanceHidden'] as bool,
+      autoMarket: source['autoMarket'] as bool? ?? true,
+      budgets: Map<String, int>.from(source['budgets'] as Map? ?? {}),
+      savingsGoals: Map<String, int>.from(source['savingsGoals'] as Map? ?? {}),
       positions: readList('positions', Position.fromJson),
       accounts: readList('accounts', CashAccount.fromJson),
       entries: readList('entries', LedgerEntry.fromJson),
@@ -63,10 +132,16 @@ final class _PortfolioState {
     'nextSequence': nextSequence,
     'isDemo': isDemo,
     'balanceHidden': balanceHidden,
+    'autoMarket': autoMarket,
+    'budgets': budgets,
+    'savingsGoals': savingsGoals,
     'positions': positions,
     'accounts': accounts,
     'entries': entries,
     'history': history,
+    'marketHistory': marketHistory.map(
+      (key, value) => MapEntry(key, value.map((p) => p.toJson()).toList()),
+    ),
     'dismissedReminders': dismissedReminders.toList(),
   });
 
@@ -82,6 +157,7 @@ final class _PortfolioState {
     String? accountId,
     String? targetAccountId,
     String note = '',
+    String category = '',
     String? quantity,
     String? unitPrice,
     int fee = 0,
@@ -100,6 +176,7 @@ final class _PortfolioState {
       accountId: accountId,
       targetAccountId: targetAccountId,
       note: note,
+      category: category,
       quantity: quantity,
       unitPrice: unitPrice,
       fee: fee,
@@ -236,20 +313,28 @@ final class _PortfolioState {
     final items = <PortfolioReminder>[];
     for (final position in positions) {
       if (position.closed) continue;
-      final value = position.details['dueDate'] ?? '';
-      final dueDate = DateOnly.tryParse(value);
-      if (dueDate == null) continue;
-      final id = '${position.id}:$value';
-      if (dismissedReminders.contains(id)) continue;
-      items.add(
-        PortfolioReminder(
-          id: id,
-          positionId: position.id,
-          kind: position.kind,
-          title: position.name,
-          dueDate: DateTime(dueDate.year, dueDate.month, dueDate.day),
-        ),
-      );
+      final seen = <String>{};
+      for (final key in ['dueDate', 'nextPayment', 'maturityDate']) {
+        final value = position.details[key] ?? '';
+        final date = DateOnly.tryParse(value);
+        if (date == null || !seen.add(value)) continue;
+        final id = '${position.id}:$value';
+        if (dismissedReminders.contains(id)) continue;
+        final label = key == 'maturityDate'
+            ? 'Đáo hạn · '
+            : key == 'nextPayment'
+            ? 'Thanh toán · '
+            : '';
+        items.add(
+          PortfolioReminder(
+            id: id,
+            positionId: position.id,
+            kind: position.kind,
+            title: '$label${position.name}',
+            dueDate: DateTime(date.year, date.month, date.day),
+          ),
+        );
+      }
     }
     items.sort((a, b) => a.dueDate.compareTo(b.dueDate));
     return List.unmodifiable(items);

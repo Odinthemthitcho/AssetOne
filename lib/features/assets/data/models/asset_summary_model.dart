@@ -9,10 +9,14 @@ final class AssetSummaryModel {
     required this.currencyCode,
     required this.value,
     this.isDemo = false,
+    this.hasValuation = true,
   });
 
   factory AssetSummaryModel.fromJson(Map<String, Object?> json) {
-    final rawValue = json['currentValue'] ?? json['value'];
+    final rawValue =
+        json['currentValue'] ??
+        json['value'] ??
+        (json.containsKey('currentValue') ? '0' : null);
 
     if (rawValue is! String ||
         rawValue.isEmpty ||
@@ -46,6 +50,7 @@ final class AssetSummaryModel {
         'currency_code',
       ]),
       value: rawValue,
+      hasValuation: json['currentValue'] != null || json['value'] != null,
       isDemo: isDemo,
     );
   }
@@ -59,6 +64,7 @@ final class AssetSummaryModel {
   final String currencyCode;
   final String value;
   final bool isDemo;
+  final bool hasValuation;
 
   AssetSummary toEntity() => AssetSummary(
     id: id,
@@ -67,6 +73,7 @@ final class AssetSummaryModel {
     assetTypeCode: assetTypeCode,
     currencyCode: currencyCode,
     value: value,
+    hasValuation: hasValuation,
     isDemo: isDemo,
   );
 

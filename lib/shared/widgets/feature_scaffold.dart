@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:assetone/core/theme/app_colors.dart';
 
 class FeatureScaffold extends StatelessWidget {
   const FeatureScaffold({
@@ -33,8 +32,8 @@ class FeatureScaffold extends StatelessWidget {
                 const SizedBox(height: 12),
                 Text(
                   description,
-                  style: const TextStyle(
-                    color: AppColors.mutedForeground,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                     height: 1.5,
                   ),
                 ),
@@ -43,9 +42,9 @@ class FeatureScaffold extends StatelessWidget {
                   Card(
                     margin: const EdgeInsets.only(bottom: 12),
                     child: ListTile(
-                      leading: const Icon(
+                      leading: Icon(
                         Icons.check_circle_outline,
-                        color: AppColors.accent,
+                        color: Theme.of(context).colorScheme.primary,
                       ),
                       title: Text(section),
                     ),

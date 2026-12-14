@@ -11,6 +11,7 @@ final class AssetSummary {
     required this.currencyCode,
     required this.value,
     this.isDemo = false,
+    this.hasValuation = true,
   });
 
   final String id;
@@ -20,4 +21,5 @@ final class AssetSummary {
   final String currencyCode;
   final String value;
   final bool isDemo;
+  final bool hasValuation;
 }

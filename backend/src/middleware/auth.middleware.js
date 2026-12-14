@@ -1,76 +1,44 @@
-
 import jwt from 'jsonwebtoken';
+import { digest } from '../services/credentials.js';
+import { jwtOptions, sessions, uuid } from '../services/sessions.js';
 
-const JWT_ISSUER = 'assetone-api';
-const JWT_AUDIENCE = 'assetone-mobile';
+const unauthorized = (res) => res.status(401).json({
+  code: 'session_expired',
+  message: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.',
+});
 
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export function requireAuth(req, res, next) {
-  const authorization = req.headers.authorization;
-
-  if (
-    typeof authorization !== 'string' ||
-    !authorization.startsWith('Bearer ')
-  ) {
-    return res.status(401).json({
-      status: 'error',
-      message: 'Bạn chưa đăng nhập.',
-    });
-  }
-
-  const token = authorization.slice(7).trim();
-
-  if (!token) {
-    return res.status(401).json({
-      status: 'error',
-      message: 'Access token không hợp lệ.',
-    });
-  }
-
-  if (!process.env.JWT_SECRET) {
-    console.error('JWT_SECRET is not configured.');
-
-    return res.status(500).json({
-      status: 'error',
-      message: 'Authentication is not configured.',
-    });
-  }
-
-  try {
-    const payload = jwt.verify(token, process.env.JWT_SECRET, {
-      algorithms: ['HS256'],
-      issuer: JWT_ISSUER,
-      audience: JWT_AUDIENCE,
-    });
-
-    if (
-      !payload ||
-      typeof payload !== 'object' ||
-      typeof payload.sub !== 'string' ||
-      !UUID_PATTERN.test(payload.sub)
-    ) {
-      return res.status(401).json({
-        status: 'error',
-        message: 'Thông tin đăng nhập không hợp lệ.',
-      });
+export function createAuthMiddleware(repo = sessions) {
+  return async (req, res, next) => {
+    const token = /^Bearer (\S+)$/i.exec(req.get('Authorization') ?? '')?.[1];
+    if (!token) return unauthorized(res);
+    if (!process.env.JWT_SECRET) {
+      return res.status(503).json({ message: 'Máy chủ chưa cấu hình đăng nhập.' });
     }
 
-    req.auth = {
-      userId: payload.sub,
-      email:
-        typeof payload.email === 'string'
-          ? payload.email
-          : null,
-    };
+    let payload;
+    try {
+      payload = jwt.verify(token, process.env.JWT_SECRET,
+        { ...jwtOptions, algorithms: ['HS256'] });
+    } catch {
+      return unauthorized(res);
+    }
+    if (!payload || typeof payload !== 'object' ||
+        typeof payload.sub !== 'string' || !uuid.test(payload.sub) ||
+        typeof payload.sid !== 'string' || !uuid.test(payload.sid) ||
+        !Number.isInteger(payload.exp)) return unauthorized(res);
 
+    let user;
+    try {
+      user = await repo.findActive(payload.sub, payload.sid);
+    } catch {
+      return res.status(503).json({ message: 'Không thể kiểm tra phiên. Hãy thử lại.' });
+    }
+    if (!user?.passwordHash || payload.credential !== digest('session', user.passwordHash)) {
+      return unauthorized(res);
+    }
+    req.auth = { userId: payload.sub, sessionId: payload.sid };
     return next();
-
-  } catch (error) {
-    return res.status(401).json({
-      status: 'error',
-      message: 'Phiên đăng nhập không hợp lệ hoặc đã hết hạn.',
-    });
-  }
+  };
 }
+
+export const requireAuth = createAuthMiddleware();

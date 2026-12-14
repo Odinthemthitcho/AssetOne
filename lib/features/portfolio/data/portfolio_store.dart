@@ -1,12 +1,17 @@
 import 'dart:convert';
+import '../domain/month_plan.dart';
 
 import 'package:flutter/foundation.dart';
 
 import '../../../core/storage/local_storage.dart';
 import '../../../core/value_objects/date_only.dart';
 import '../domain/portfolio_models.dart';
+import '../domain/market_quote.dart';
+import '../domain/market_history.dart';
+import '../domain/reference_valuation.dart';
 
 part 'portfolio_state.dart';
+part 'portfolio_backup.dart';
 part 'portfolio_demo.dart';
 
 /// On-device ledger. A mutation publishes only after one durable profile write.
@@ -30,6 +35,16 @@ final class PortfolioStore extends ChangeNotifier {
   bool get balanceHidden => _state.balanceHidden;
   bool get busy => _pending > 0;
   bool get isDemo => _state.isDemo;
+
+  List<MarketObservation> marketObservations(AssetKind kind, String symbol) =>
+      List.unmodifiable(
+        _state.marketHistory['${kind.name}:$symbol'] ??
+            const <MarketObservation>[],
+      );
+
+  Future<void> recordMarketObservation(MarketQuote quote) => _change((state) {
+    state.rememberQuote(quote);
+  });
 
   Position? position(String id) =>
       _state.positions.where((position) => position.id == id).firstOrNull;
@@ -65,6 +80,15 @@ final class PortfolioStore extends ChangeNotifier {
     _state = _PortfolioState();
     _pending = 0;
     if (!_disposed) notifyListeners();
+  }
+
+  /// Removes the local ledger and restore copy after confirmed account deletion.
+  Future<void> eraseProfile(String profileId) async {
+    if (_profileId == profileId) close();
+    await _tail;
+    final key = _storageKey(profileId);
+    await _storage.delete('previous-$key');
+    await _storage.delete(key);
   }
 
   @override
@@ -116,6 +140,81 @@ final class PortfolioStore extends ChangeNotifier {
 
   Future<void> setBalanceHidden(bool value) =>
       _change((state) => state.balanceHidden = value);
+
+  bool get autoMarket => _state.autoMarket;
+  Future<void> setAutoMarket(bool value) =>
+      _change((s) => s.autoMarket = value);
+  MonthPlan planFor(DateTime month) => MonthPlan(
+    _state.entries,
+    month,
+    _state.budgets[monthKey(month)] ?? 0,
+    savingsGoal: _state.savingsGoals[monthKey(month)] ?? 0,
+  );
+  Future<void> setBudget(DateTime month, int limit) => _change((state) {
+    _money(limit, 'Ngân sách');
+    if (limit == 0) {
+      state.budgets.remove(monthKey(month));
+    } else {
+      state.budgets[monthKey(month)] = limit;
+    }
+  });
+
+  /// Sets the monthly savings target. Zero removes it for this month.
+  Future<void> setSavingsGoal(DateTime month, int amount) => _change((state) {
+    _money(amount, 'Mục tiêu tiết kiệm');
+    final key = monthKey(month);
+    if (amount == 0) {
+      state.savingsGoals.remove(key);
+    } else {
+      state.savingsGoals[key] = amount;
+    }
+  });
+
+  Future<void> recordPersonal({
+    LedgerEntry? previous,
+    required String accountId,
+    required bool income,
+    required String category,
+    required int amount,
+    DateTime? date,
+    String note = '',
+  }) => _change((state) {
+    _money(amount, 'Số tiền', positive: true);
+    if (!(income ? incomeCategories : expenseCategories).contains(category)) {
+      throw const PortfolioException('Chọn nhóm thu chi phù hợp.');
+    }
+    final account = state.requireAccount(accountId);
+    if (previous != null) {
+      final index = state.entries.indexWhere((e) => identical(e, previous));
+      if (index < 0 ||
+          previous.type != (income ? EntryKind.income : EntryKind.expense)) {
+        throw const PortfolioException('Giao dịch đã thay đổi. Hãy mở lại.');
+      }
+      state.entries[index] = LedgerEntry(
+        id: previous.id,
+        type: previous.type,
+        title: '$category · ${account.name}',
+        amount: amount,
+        date: _recordedDate(date),
+        cashDelta: income ? amount : -amount,
+        accountId: accountId,
+        category: category,
+        note: note.trim(),
+      );
+      return;
+    }
+    if (!income) state.requireFunds(accountId, amount);
+    state.append(
+      income ? EntryKind.income : EntryKind.expense,
+      '$category · ${account.name}',
+      amount,
+      _recordedDate(date),
+      cashDelta: income ? amount : -amount,
+      accountId: accountId,
+      category: category,
+      note: note.trim(),
+    );
+  });
 
   Future<void> addCash({
     required String accountId,
@@ -177,6 +276,8 @@ final class PortfolioStore extends ChangeNotifier {
     bool debitAccount = false,
     String operationLabel = '',
     PositionFinancing? financing,
+    String? initialUnitPriceVnd,
+    int initialFee = 0,
   }) {
     final copy = Map<String, String>.of(details);
     return _change((state) {
@@ -198,6 +299,13 @@ final class PortfolioStore extends ChangeNotifier {
       }
       if (kind == AssetKind.debt && marketValue > cost) {
         throw const PortfolioException('Dư nợ gốc vượt gốc ban đầu.');
+      }
+      if (kind == AssetKind.other &&
+          copy['category'] == receivableCategory &&
+          (marketValue == 0 || marketValue != cost)) {
+        throw const PortfolioException(
+          'Giá trị khoản phải thu ban đầu cần bằng số tiền gốc còn phải thu.',
+        );
       }
       if (accountId != null) state.requireAccount(accountId);
       if (debitAccount) {
@@ -239,6 +347,10 @@ final class PortfolioStore extends ChangeNotifier {
         accountId: accountId,
         cashDelta: debitAccount ? -ownedCost : 0,
         quantity: amount?.toString(),
+        unitPrice: operation == 'Mua' || debitAccount
+            ? initialUnitPriceVnd
+            : null,
+        fee: operation == 'Mua' || debitAccount ? initialFee : 0,
         note: copy['note'] ?? '',
       );
       if (financing != null) {
@@ -290,12 +402,17 @@ final class PortfolioStore extends ChangeNotifier {
     final soldCost = buy ? 0 : units.portionOf(current.cost, holding);
     final newCost = buy ? current.cost + cashAmount : current.cost - soldCost;
     _money(newCost, 'Giá vốn');
+    final valuation = clearMarketQuote(current.details);
+    if (valuation['valuationMode'] == 'market') {
+      valuation['valuationMode'] = 'trade';
+    }
     state.replacePosition(
       current.withAmounts(
         quantity: quantityText,
         cost: newCost,
         marketValue: nextQuantity.times(price),
         updatedAt: timestamp,
+        details: valuation,
       ),
     );
     final entry = buy ? EntryKind.purchase : EntryKind.sale;
@@ -315,18 +432,58 @@ final class PortfolioStore extends ChangeNotifier {
     );
   });
 
+  /// Update market value only, never quantity, cost, cash or trading dates.
+  /// The position reference protects against stale requests after edits/profile switches.
+  Future<void> applyMarketQuote({
+    required Position expected,
+    required MarketQuote quote,
+    bool enableMarket = false,
+  }) => _change((state) {
+    final current = state.requirePosition(expected.id);
+    if (!identical(current, expected) ||
+        current.closed ||
+        (!enableMarket && current.details['valuationMode'] == 'manual') ||
+        current.kind != quote.kind ||
+        marketSymbolForPosition(current) != quote.symbol ||
+        !isQuoteFresh(current.kind, quote.observedAt, DateTime.now())) {
+      throw const PortfolioException(
+        'Hồ sơ hoặc báo giá đã thay đổi. Hãy đồng bộ lại.',
+      );
+    }
+    final previous = DateTime.tryParse(
+      current.details['quoteObservedAt'] ?? '',
+    );
+    if (previous != null && quote.observedAt.isBefore(previous)) {
+      throw const PortfolioException('Không ghi đè bằng báo giá cũ hơn.');
+    }
+    final value = quote.valueFor(current.quantity);
+    state.rememberQuote(quote);
+    _money(value, 'Giá trị thị trường');
+    state.replacePosition(
+      current.withAmounts(
+        marketValue: value,
+        updatedAt: current.updatedAt,
+        details: {...current.details, ...quote.metadata},
+      ),
+    );
+  });
+
   Future<void> revalue({
     required String positionId,
     required int marketValue,
     DateTime? date,
   }) => _change((state) {
     final current = state.requirePosition(positionId);
-    if (current.kind == AssetKind.debt || current.closed) {
+    if (current.kind == AssetKind.debt ||
+        current.isReceivable ||
+        current.closed) {
       throw const PortfolioException('Hồ sơ này không thể cập nhật định giá.');
     }
     final timestamp = _positionDate(current, date);
     _money(marketValue, 'Định giá');
-    final details = Map.of(current.details)..remove('fullMarketValue');
+    final details = clearReferenceValuation(
+      clearMarketQuote(current.details, manual: true),
+    )..remove('fullMarketValue');
     state.replacePosition(
       current.withAmounts(
         marketValue: marketValue,
@@ -340,6 +497,48 @@ final class PortfolioStore extends ChangeNotifier {
       marketValue,
       timestamp,
       positionId: positionId,
+    );
+  });
+
+  /// Records a sourced valuation using the ownership share saved for this asset.
+  Future<void> applyReferenceValuation(
+    Position expected,
+    ReferenceValuation reference,
+  ) => _change((state) {
+    final current = state.requirePosition(expected.id);
+    if (!identical(current, expected) ||
+        current.closed ||
+        current.kind != reference.kind ||
+        !reference.isCurrent(DateTime.now())) {
+      throw const PortfolioException('Hồ sơ hoặc giá đã đổi. Hãy tra cứu lại.');
+    }
+    final share = current.kind == AssetKind.realEstate
+        ? current.details['ownershipPercent']
+        : null;
+    final value = share == null
+        ? reference.estimate
+        : PortfolioAmounts.ownedShare(reference.estimate, share);
+    final recordedAt = _positionDate(current, null);
+    final details = {
+      ...clearReferenceValuation(current.details),
+      ...reference.metadata,
+      if (current.kind == AssetKind.realEstate)
+        'fullMarketValue': reference.estimate.toString(),
+    };
+    state.replacePosition(
+      current.withAmounts(
+        marketValue: value,
+        updatedAt: recordedAt,
+        details: details,
+      ),
+    );
+    state.append(
+      EntryKind.valuation,
+      'Định giá · ${current.name}',
+      value,
+      recordedAt,
+      positionId: current.id,
+      note: 'Tham khảo từ ${reference.source}',
     );
   });
 
@@ -379,6 +578,49 @@ final class PortfolioStore extends ChangeNotifier {
       principal: principal,
       interest: interest,
       realizedProfit: interest,
+      note: note.trim(),
+    );
+  });
+
+  /// Moves principal from a receivable to a cash account in one ledger write.
+  Future<void> collectReceivable({
+    required String positionId,
+    required int principal,
+    required String? accountId,
+    DateTime? date,
+    String note = '',
+  }) => _change((state) {
+    final current = state.requirePosition(positionId);
+    if (!current.isReceivable || current.closed) {
+      throw const PortfolioException('Khoản phải thu đã được thu hồi hết.');
+    }
+    if (accountId == null) {
+      throw const PortfolioException('Hãy chọn tài khoản nhận tiền.');
+    }
+    state.requireAccount(accountId);
+    _money(principal, 'Tiền gốc thu hồi', positive: true);
+    if (principal > current.marketValue) {
+      throw const PortfolioException('Tiền thu hồi vượt số gốc còn phải thu.');
+    }
+    final remaining = current.marketValue - principal;
+    final recorded = _positionDate(current, date);
+    state.replacePosition(
+      current.withAmounts(
+        quantity: remaining == 0 ? '0' : '1',
+        cost: remaining,
+        marketValue: remaining,
+        updatedAt: recorded,
+      ),
+    );
+    state.append(
+      EntryKind.receivableCollection,
+      'Thu hồi · ${current.name}',
+      principal,
+      recorded,
+      cashDelta: principal,
+      positionId: positionId,
+      accountId: accountId,
+      principal: principal,
       note: note.trim(),
     );
   });
@@ -485,6 +727,9 @@ final class PortfolioStore extends ChangeNotifier {
     );
   });
 
+  Future<void> restoreReminder(String id) =>
+      _change((s) => s.dismissedReminders.remove(id));
+
   Future<void> dismissReminder(String reminderId) => _change((state) {
     if (state.reminders().any((item) => item.id == reminderId)) {
       state.dismissedReminders.add(reminderId);
@@ -509,7 +754,7 @@ final class PortfolioStore extends ChangeNotifier {
       try {
         update(next);
         next.recordSnapshot(
-          verifyCashHistory: next.entries.length != _state.entries.length,
+          verifyCashHistory: !listEquals(next.entries, _state.entries),
         );
       } on FormatException catch (error) {
         throw PortfolioException(error.message);
