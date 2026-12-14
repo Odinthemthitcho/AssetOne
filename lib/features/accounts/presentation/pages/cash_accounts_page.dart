@@ -1,16 +1,23 @@
 import 'package:flutter/material.dart';
+import '../../../portfolio/domain/month_plan.dart';
 
-import '../../../../core/theme/app_colors.dart';
+import '../../../../core/network/api_client.dart';
+import '../../../verification/verification_page.dart';
 import '../../../portfolio/data/portfolio_store.dart';
 import '../../../portfolio/domain/portfolio_models.dart';
+import '../../../portfolio/presentation/asset_catalog.dart';
+import '../../../portfolio/presentation/catalog_selector.dart';
+import '../../../portfolio/presentation/portfolio_inputs.dart';
 
-enum _CashAction {
+enum CashAction {
   create('Thêm tài khoản', Icons.add_card),
+  expense('Ghi chi', Icons.north_east),
+  income('Ghi thu', Icons.south_west),
   deposit('Nạp tiền', Icons.south_west),
   withdraw('Rút tiền', Icons.north_east),
   transfer('Chuyển tiền', Icons.swap_horiz);
 
-  const _CashAction(this.label, this.icon);
+  const CashAction(this.label, this.icon);
   final String label;
   final IconData icon;
 }
@@ -19,10 +26,12 @@ class CashAccountsPage extends StatefulWidget {
   const CashAccountsPage({
     required this.store,
     this.startCreating = false,
+    this.verificationApi,
     super.key,
   });
   final PortfolioStore store;
   final bool startCreating;
+  final ApiClient? verificationApi;
 
   @override
   State<CashAccountsPage> createState() => _CashAccountsPageState();
@@ -36,12 +45,12 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
     super.initState();
     if (widget.startCreating) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _show(_CashAction.create);
+        if (mounted) _show(CashAction.create);
       });
     }
   }
 
-  Future<void> _show(_CashAction action, {String? accountId}) async {
+  Future<void> _show(CashAction action, {String? accountId}) async {
     final saved = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
         builder: (_) =>
@@ -58,9 +67,10 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
   void _openAccount(CashAccount account) => showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
+    isScrollControlled: true,
     builder: (sheetContext) => SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: ListView(
+        shrinkWrap: true,
         children: [
           ListTile(
             title: Text(
@@ -69,16 +79,34 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
             ),
             subtitle: Text(account.type),
           ),
+          ListTile(
+            leading: const Icon(Icons.verified_user_outlined),
+            title: const Text('Xác minh tài khoản'),
+            onTap: () {
+              Navigator.pop(sheetContext);
+              Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => AssetVerificationPage(
+                    api: widget.verificationApi,
+                    asset: cashVerification(account),
+                  ),
+                ),
+              );
+            },
+          ),
           for (final action in [
-            _CashAction.deposit,
-            _CashAction.withdraw,
-            _CashAction.transfer,
+            CashAction.expense,
+            CashAction.income,
+            CashAction.deposit,
+            CashAction.withdraw,
+            CashAction.transfer,
           ])
             ListTile(
               leading: Icon(action.icon),
               title: Text(action.label),
               enabled:
-                  action != _CashAction.transfer || _store.accounts.length > 1,
+                  action != CashAction.transfer || _store.accounts.length > 1,
               onTap: () {
                 Navigator.pop(sheetContext);
                 _show(action, accountId: account.id);
@@ -110,7 +138,22 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Tài khoản')),
+    appBar: AppBar(
+      title: const Text('Tài khoản'),
+      actions: [
+        IconButton(
+          tooltip: 'Liên kết ngân hàng',
+          icon: const Icon(Icons.link),
+          onPressed: () => Navigator.push<void>(
+            context,
+            MaterialPageRoute(
+              builder: (_) =>
+                  BankingConnectionPage(api: widget.verificationApi),
+            ),
+          ),
+        ),
+      ],
+    ),
     body: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 720),
@@ -146,12 +189,12 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
             return ListView(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 26),
               children: [
-                const Text(
+                Text(
                   'TỔNG SỐ DƯ',
                   style: TextStyle(
                     fontSize: 11,
                     letterSpacing: 1.3,
-                    color: AppColors.mutedForeground,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 7),
@@ -159,7 +202,7 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
                   money(cash),
                   style: Theme.of(context).textTheme.headlineMedium?.copyWith(
                     fontWeight: FontWeight.w700,
-                    color: AppColors.accent,
+                    color: Theme.of(context).colorScheme.primary,
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -167,13 +210,13 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final action in _CashAction.values)
+                    for (final action in CashAction.values)
                       ActionChip(
                         label: Text(action.label),
                         avatar: Icon(action.icon, size: 18),
                         onPressed: switch (action) {
-                          _CashAction.create => () => _show(action),
-                          _CashAction.transfer when accounts.length < 2 => null,
+                          CashAction.create => () => _show(action),
+                          CashAction.transfer when accounts.length < 2 => null,
                           _ when accounts.isEmpty => null,
                           _ => () => _show(action),
                         },
@@ -195,8 +238,10 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
                       contentPadding: const EdgeInsets.all(14),
                       onTap: () => _openAccount(account),
                       leading: CircleAvatar(
-                        backgroundColor: AppColors.surfaceElevated,
-                        foregroundColor: AppColors.accent,
+                        backgroundColor: Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainerHighest,
+                        foregroundColor: Theme.of(context).colorScheme.primary,
                         child: Icon(
                           account.type == 'Tiền mặt'
                               ? Icons.wallet_outlined
@@ -214,9 +259,9 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
                             ),
                           ),
                           if (account.primary)
-                            const Icon(
+                            Icon(
                               Icons.star_rounded,
-                              color: AppColors.accent,
+                              color: Theme.of(context).colorScheme.primary,
                               size: 18,
                             ),
                         ],
@@ -307,10 +352,37 @@ class _CashAccountsPageState extends State<CashAccountsPage> {
   );
 }
 
+Future<void> openCashAction(
+  BuildContext context,
+  PortfolioStore store,
+  CashAction action, {
+  LedgerEntry? previous,
+}) async {
+  Future<bool?> show(CashAction op) => Navigator.of(context).push<bool>(
+    MaterialPageRoute(
+      builder: (_) => _CashForm(store: store, action: op, previous: previous),
+    ),
+  );
+  if (action != CashAction.create && store.accounts.isEmpty) {
+    if (await show(CashAction.create) != true || !context.mounted) return;
+  }
+  if (await show(action) == true && context.mounted) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('Đã lưu · ${action.label}')));
+  }
+}
+
 class _CashForm extends StatefulWidget {
-  const _CashForm({required this.store, required this.action, this.accountId});
+  const _CashForm({
+    required this.store,
+    required this.action,
+    this.accountId,
+    this.previous,
+  });
+  final LedgerEntry? previous;
   final PortfolioStore store;
-  final _CashAction action;
+  final CashAction action;
   final String? accountId;
 
   @override
@@ -323,17 +395,34 @@ class _CashFormState extends State<_CashForm> {
   final _institution = TextEditingController();
   final _amount = TextEditingController();
   final _note = TextEditingController();
+  DateTime _date = DateUtils.dateOnly(DateTime.now());
+  late String _category = widget.action == CashAction.income
+      ? incomeCategories.first
+      : expenseCategories.first;
   String _type = 'Tiền mặt';
   String? _account;
   String? _target;
   bool _primary = false;
+  bool _customName = false;
   bool _saving = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _account = widget.accountId ?? widget.store.accounts.firstOrNull?.id;
+    _account =
+        widget.accountId ??
+        widget.store.accounts.where((a) => a.primary).firstOrNull?.id ??
+        widget.store.accounts.firstOrNull?.id;
+    _name.text = _type;
+    final e = widget.previous;
+    if (e != null) {
+      _amount.text = e.amount.toString();
+      _note.text = e.note;
+      _category = e.category;
+      _date = e.date;
+      _account = e.accountId;
+    }
   }
 
   @override
@@ -353,27 +442,40 @@ class _CashFormState extends State<_CashForm> {
     });
     try {
       switch (widget.action) {
-        case _CashAction.create:
+        case CashAction.create:
           await widget.store.createAccount(
             name: _name.text,
             institution: _institution.text,
             type: _type,
             openingBalance: amount,
+            date: _date,
             primary: _primary,
           );
-        case _CashAction.deposit || _CashAction.withdraw:
+        case CashAction.expense || CashAction.income:
+          await widget.store.recordPersonal(
+            previous: widget.previous,
+            accountId: _account!,
+            income: widget.action == CashAction.income,
+            category: _category,
+            amount: amount,
+            date: _date,
+            note: _note.text,
+          );
+        case CashAction.deposit || CashAction.withdraw:
           await widget.store.addCash(
             accountId: _account!,
             amount: amount,
-            deposit: widget.action == _CashAction.deposit,
+            deposit: widget.action == CashAction.deposit,
             note: _note.text,
+            date: _date,
           );
-        case _CashAction.transfer:
+        case CashAction.transfer:
           await widget.store.transfer(
             fromId: _account!,
             toId: _target!,
             amount: amount,
             note: _note.text,
+            date: _date,
           );
       }
       if (mounted) Navigator.pop(context, true);
@@ -390,10 +492,21 @@ class _CashFormState extends State<_CashForm> {
 
   @override
   Widget build(BuildContext context) {
-    final create = widget.action == _CashAction.create;
-    final transfer = widget.action == _CashAction.transfer;
+    final create = widget.action == CashAction.create;
+    final transfer = widget.action == CashAction.transfer;
     return Scaffold(
-      appBar: AppBar(title: Text(widget.action.label)),
+      appBar: AppBar(
+        title: Text(
+          widget.previous == null ? widget.action.label : 'Sửa giao dịch',
+        ),
+      ),
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.fromLTRB(20, 6, 20, 12),
+        child: FilledButton(
+          onPressed: _saving ? null : _save,
+          child: Text(_saving ? 'Đang lưu…' : 'Lưu'),
+        ),
+      ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
@@ -402,90 +515,169 @@ class _CashFormState extends State<_CashForm> {
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
-                if (create) ...[
-                  TextFormField(
-                    controller: _name,
-                    decoration: const InputDecoration(
-                      labelText: 'Tên tài khoản',
-                    ),
-                    maxLength: 80,
-                    validator: (value) =>
-                        value!.trim().isEmpty ? 'Nhập tên tài khoản.' : null,
-                  ),
-                  DropdownButtonFormField<String>(
-                    initialValue: _type,
-                    decoration: const InputDecoration(
-                      labelText: 'Loại tài khoản',
-                    ),
-                    items: [
-                      for (final type in [
-                        'Tiền mặt',
-                        'Ngân hàng',
-                        'Ví điện tử',
-                        'Chứng khoán',
-                        'Khác',
-                      ])
-                        DropdownMenuItem(value: type, child: Text(type)),
+                PortfolioSection(
+                  title: create ? 'Thông tin tài khoản' : 'Tài khoản giao dịch',
+                  icon: Icons.account_balance_wallet_outlined,
+                  children: [
+                    if (create) ...[
+                      DropdownButtonFormField<String>(
+                        initialValue: _type,
+                        decoration: const InputDecoration(
+                          labelText: 'Loại tài khoản',
+                        ),
+                        items: [
+                          for (final type in [
+                            'Tiền mặt',
+                            'Ngân hàng',
+                            'Ví điện tử',
+                            'Chứng khoán',
+                            'Khác',
+                          ])
+                            DropdownMenuItem(value: type, child: Text(type)),
+                        ],
+                        onChanged: (value) => setState(() {
+                          _type = value!;
+                          _institution.clear();
+                          _customName = false;
+                          _name.text = _type;
+                        }),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_type != 'Tiền mặt')
+                        CatalogSelector(
+                          label: 'Ngân hàng / nhà cung cấp',
+                          options: accountInstitutions(_type),
+                          value: _institution.text,
+                          required: _type != 'Khác',
+                          onChanged: (value) => setState(() {
+                            _institution.text = value;
+                            if (!_customName) {
+                              _name.text = value.isEmpty ? _type : value;
+                            }
+                          }),
+                        ),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Đặt tên riêng (tùy chọn)'),
+                        value: _customName,
+                        onChanged: (value) => setState(() {
+                          _customName = value;
+                          if (!value) {
+                            _name.text = _institution.text.isEmpty
+                                ? _type
+                                : _institution.text;
+                          }
+                        }),
+                      ),
+                      if (_customName)
+                        TextFormField(
+                          controller: _name,
+                          maxLength: 80,
+                          decoration: const InputDecoration(
+                            labelText: 'Tên tài khoản',
+                          ),
+                          validator: (value) => (value ?? '').trim().isEmpty
+                              ? 'Nhập tên tài khoản.'
+                              : null,
+                        )
+                      else
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Tên tài khoản tự động'),
+                          subtitle: Text(_name.text),
+                        ),
+                    ] else ...[
+                      _accountField(
+                        label: transfer ? 'Từ tài khoản' : 'Tài khoản',
+                        value: _account,
+                        onChanged: (value) => setState(() {
+                          _account = value;
+                          if (_target == value) _target = null;
+                        }),
+                      ),
+                      if (transfer) ...[
+                        const SizedBox(height: 12),
+                        _accountField(
+                          label: 'Đến tài khoản',
+                          value: _target,
+                          excluded: _account,
+                          onChanged: (value) => setState(() => _target = value),
+                        ),
+                      ],
                     ],
-                    onChanged: (value) => setState(() => _type = value!),
-                  ),
-                  const SizedBox(height: 12),
-                  TextFormField(
-                    controller: _institution,
-                    maxLength: 80,
-                    decoration: const InputDecoration(
-                      labelText: 'Ngân hàng / nhà cung cấp',
-                    ),
-                  ),
-                ] else ...[
-                  _accountField(
-                    label: transfer ? 'Từ tài khoản' : 'Tài khoản',
-                    value: _account,
-                    onChanged: (value) => setState(() {
-                      _account = value;
-                      if (_target == value) _target = null;
-                    }),
-                  ),
-                  if (transfer) ...[
+                  ],
+                ),
+                PortfolioSection(
+                  title: create ? 'Số dư ghi nhận' : 'Số tiền giao dịch',
+                  icon: Icons.payments_outlined,
+                  description: create
+                      ? 'Số dư thủ công, không tự đọc số dư ngân hàng. Dùng chức năng liên kết ngân hàng riêng nếu có hỗ trợ.'
+                      : (widget.action == CashAction.deposit ||
+                            widget.action == CashAction.withdraw)
+                      ? 'Nạp và rút chỉ điều chỉnh số dư. Dùng Ghi thu hoặc Ghi chi để tính vào ngân sách.'
+                      : 'Số tiền thực tế của lần giao dịch này.',
+                  children: [
+                    if (widget.action == CashAction.income ||
+                        widget.action == CashAction.expense)
+                      DropdownButtonFormField<String>(
+                        initialValue: _category,
+                        decoration: const InputDecoration(
+                          labelText: 'Nhóm thu chi',
+                        ),
+                        items: [
+                          for (final c
+                              in widget.action == CashAction.income
+                                  ? incomeCategories
+                                  : expenseCategories)
+                            DropdownMenuItem(value: c, child: Text(c)),
+                        ],
+                        onChanged: (v) => setState(() => _category = v!),
+                      ),
                     const SizedBox(height: 12),
-                    _accountField(
-                      label: 'Đến tài khoản',
-                      value: _target,
-                      excluded: _account,
-                      onChanged: (value) => setState(() => _target = value),
+                    PortfolioDateInput(
+                      label: 'Ngày ghi nhận',
+                      required: true,
+                      value: _date,
+                      onChanged: (v) => setState(() => _date = v!),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _amount,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        labelText: create ? 'Số dư ban đầu' : 'Số tiền',
+                        suffixText: '₫',
+                      ),
+                      validator: (value) {
+                        if (create && value!.trim().isEmpty) return null;
+                        final amount = PortfolioAmounts.parseVnd(value ?? '');
+                        return amount == null || amount < (create ? 0 : 1)
+                            ? 'Nhập số tiền VND hợp lệ.'
+                            : null;
+                      },
                     ),
                   ],
-                ],
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _amount,
-                  keyboardType: TextInputType.number,
-                  decoration: InputDecoration(
-                    labelText: create ? 'Số dư ban đầu' : 'Số tiền',
-                    suffixText: '₫',
-                  ),
-                  validator: (value) {
-                    if (create && value!.trim().isEmpty) return null;
-                    final amount = PortfolioAmounts.parseVnd(value ?? '');
-                    return amount == null || amount < (create ? 0 : 1)
-                        ? 'Nhập số tiền VND hợp lệ.'
-                        : null;
-                  },
                 ),
-                const SizedBox(height: 12),
-                if (create)
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Tài khoản chính'),
-                    value: _primary,
-                    onChanged: (value) => setState(() => _primary = value),
-                  )
-                else
-                  TextFormField(
-                    controller: _note,
-                    maxLength: 180,
-                    decoration: const InputDecoration(labelText: 'Ghi chú'),
-                  ),
+                PortfolioSection(
+                  title: create ? 'Thiết lập tài khoản' : 'Ghi chú giao dịch',
+                  icon: Icons.settings_outlined,
+                  children: [
+                    const SizedBox(height: 12),
+                    if (create)
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Tài khoản chính'),
+                        value: _primary,
+                        onChanged: (value) => setState(() => _primary = value),
+                      )
+                    else
+                      TextFormField(
+                        controller: _note,
+                        maxLength: 180,
+                        decoration: const InputDecoration(labelText: 'Ghi chú'),
+                      ),
+                  ],
+                ),
                 if (_error case final error?)
                   Text(
                     error,
@@ -494,10 +686,6 @@ class _CashFormState extends State<_CashForm> {
                     ),
                   ),
                 const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: _saving ? null : _save,
-                  child: Text(_saving ? 'Đang lưu…' : 'Lưu'),
-                ),
               ],
             ),
           ),

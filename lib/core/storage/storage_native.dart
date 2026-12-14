@@ -48,4 +48,12 @@ final class _FileStorage implements LocalStorage {
     await temporary.writeAsString(value, flush: true);
     await temporary.rename(file.path);
   }
+
+  @override
+  Future<void> delete(String key) async {
+    final file = await _file(key);
+    final temporary = File('${file.path}.new');
+    if (await temporary.exists()) await temporary.delete();
+    if (await file.exists()) await file.delete();
+  }
 }

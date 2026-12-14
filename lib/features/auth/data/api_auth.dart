@@ -1,54 +1,54 @@
 import 'dart:convert';
+import 'dart:developer' as developer;
 
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exception.dart';
 import '../../../core/storage/local_storage.dart';
 import '../../../core/storage/secure_token_storage.dart';
+import 'api_session.dart';
 import 'local_auth.dart';
 
-/// Authentication service using AssetOne Node.js Backend.
+/// Authentication and device session lifecycle for the AssetOne API.
 final class ApiAuth {
   ApiAuth({
     required ApiClient apiClient,
     required SecureTokenStorage tokenStorage,
     required this._profileStorage,
+    DateTime Function()? now,
   }) : _api = apiClient,
-       _tokens = tokenStorage;
+       _tokens = tokenStorage,
+       _now = now ?? DateTime.now;
 
   final ApiClient _api;
   final SecureTokenStorage _tokens;
   final LocalStorage _profileStorage;
+  final DateTime Function() _now;
+  static const _legacyProfileKey = 'auth.api.profile.v1';
 
-  static const String _profileKey = 'auth.api.profile.v1';
+  ApiSession? _session;
+  Future<String?>? _refreshing;
+  bool _remember = false;
 
-  String? _sessionAccessToken;
+  bool get hasSession => _session != null;
+  String? get currentAccessToken => _session?.accessToken;
 
-  /// Register a new account in SQL Server through Backend.
-  Future<LocalProfile> register(
-    String name,
-    String email,
-    String password,
-  ) async {
-    return _authenticate('/api/auth/register', {
-      'fullName': name.trim(),
-      'email': email.trim().toLowerCase(),
-      'password': password,
-    }, remember: true);
-  }
+  Future<LocalProfile> register(String name, String email, String password) =>
+      _authenticate('/api/auth/register', {
+        'fullName': name.trim(),
+        'email': email.trim().toLowerCase(),
+        'password': password,
+      }, remember: true);
 
-  /// Sign in through Backend.
   Future<LocalProfile> signIn(
     String email,
     String password, {
     required bool remember,
-  }) async {
-    return _authenticate('/api/auth/login', {
-      'email': email.trim().toLowerCase(),
-      'password': password,
-    }, remember: remember);
-  }
+  }) => _authenticate('/api/auth/login', {
+    'email': email.trim().toLowerCase(),
+    'password': password,
+    'rememberMe': remember,
+  }, remember: remember);
 
-  /// Authenticate with Backend and save JWT.
   Future<LocalProfile> _authenticate(
     String endpoint,
     Map<String, Object?> body, {
@@ -60,143 +60,206 @@ final class ApiAuth {
         body: body,
         authenticated: false,
       );
-
-      final data = response['data'];
-
-      if (data is! Map) {
-        throw const AuthException('Backend trả về dữ liệu không hợp lệ.');
-      }
-
-      final user = data['user'];
-      final token = data['accessToken'];
-
-      if (user is! Map || token is! String || token.isEmpty) {
-        throw const AuthException(
-          'Backend không trả về thông tin tài khoản hoặc JWT.',
-        );
-      }
-
-      final id = user['userId']?.toString();
-      final name = user['fullName']?.toString();
-      final email = user['email']?.toString();
-
-      if (id == null || name == null || email == null) {
-        throw const AuthException('Thiếu thông tin hồ sơ người dùng.');
-      }
-
-      final profile = LocalProfile(id, name, email);
-
-      _sessionAccessToken = token;
-
+      final session = ApiSession.fromData(response['data']);
       if (remember) {
-        await _tokens.saveAccessToken(token);
+        await _tokens.saveSession(session.encode());
       } else {
-        await _tokens.deleteAccessToken();
+        await _tokens.deleteSession();
       }
+      _remember = remember;
+      _session = session;
+      return session.profile;
+    } on ApiException catch (error) {
+      throw AuthException(error.message);
+    } on FormatException {
+      throw const AuthException('Máy chủ trả về phiên đăng nhập không hợp lệ.');
+    }
+  }
 
-      await _profileStorage.write(
-        _profileKey,
-        jsonEncode({
-          'id': profile.id,
-          'name': profile.name,
-          'email': profile.email,
-        }),
+  /// Opens a previously remembered profile without requiring the network.
+  Future<LocalProfile?> restore() async {
+    final raw = await _tokens.readSession();
+    if (raw == null) {
+      _session = null;
+      _remember = false;
+      await _tokens.deleteLegacyAccessToken();
+      await _profileStorage.delete(_legacyProfileKey);
+      return null;
+    }
+    try {
+      final restored = ApiSession.fromData(jsonDecode(raw));
+      if (restored.refreshExpiresAt.isAfter(_now())) {
+        _remember = true;
+        _session = restored;
+        return restored.profile;
+      }
+    } on FormatException {
+      developer.log('Invalid stored session', name: 'AssetOne Auth');
+    }
+    await _clearLocalSession();
+    return null;
+  }
+
+  /// Returns available credentials, coalescing simultaneous refreshes.
+  Future<String?> getAccessToken() async {
+    final session = _session;
+    if (session == null) return null;
+    if (session.accessExpiresAt.isAfter(
+      _now().add(const Duration(seconds: 30)),
+    )) {
+      return session.accessToken;
+    }
+    final inFlight = _refreshing;
+    if (inFlight != null) return inFlight;
+    final refresh = _refresh(session);
+    _refreshing = refresh;
+    try {
+      return await refresh;
+    } finally {
+      _refreshing = null;
+    }
+  }
+
+  Future<String?> _refresh(ApiSession previous) async {
+    if (!previous.refreshExpiresAt.isAfter(_now())) {
+      await invalidate(previous.accessToken);
+      return null;
+    }
+    try {
+      final result = await _api.post(
+        '/api/auth/refresh',
+        body: {'refreshToken': previous.refreshToken},
+        authenticated: false,
       );
+      final next = ApiSession.fromData(result['data']);
+      if (!identical(_session, previous)) return null;
+      if (next.sessionId != previous.sessionId ||
+          next.profile.id != previous.profile.id) {
+        throw const FormatException('Session changed during refresh');
+      }
+      // Keep the rotated token in memory if the device write fails so that
+      // another network request cannot reuse the single-use refresh token.
+      _session = next;
+      if (_remember) await _tokens.saveSession(next.encode());
+      return next.accessToken;
+    } on ApiException catch (error) {
+      if (error.statusCode != 401) rethrow;
+      await invalidate(previous.accessToken);
+      return null;
+    } on FormatException {
+      throw const ApiException('Máy chủ trả về phiên đăng nhập không hợp lệ.');
+    }
+  }
 
-      return profile;
+  /// Discards a rejected session only if it still belongs to that request.
+  Future<bool> invalidate(String rejectedAccessToken) async {
+    if (_session?.accessToken != rejectedAccessToken) return false;
+    await _clearLocalSession();
+    return true;
+  }
+
+  /// Clears this device and reports whether server-side revocation succeeded.
+  Future<bool> signOut() async {
+    try {
+      await _refreshing;
+    } on Exception {
+      developer.log('Refresh stopped during sign-out', name: 'AssetOne Auth');
+    }
+    final token = _session?.refreshToken;
+    await _clearLocalSession();
+    if (token == null) return true;
+    try {
+      await _api.post(
+        '/api/auth/logout',
+        body: {'refreshToken': token},
+        authenticated: false,
+      );
+      return true;
+    } on ApiException {
+      return false;
+    }
+  }
+
+  /// Confirms server-side erasure using the current password.
+  Future<void> deleteAccount(String password) async {
+    try {
+      await _api.post(
+        '/api/auth/account/delete',
+        body: {'password': password, 'confirm': true},
+      );
     } on ApiException catch (error) {
       throw AuthException(error.message);
     }
   }
 
-  /// Restore a locally remembered session.
-  Future<LocalProfile?> restore() async {
-    final token = await _tokens.readAccessToken();
-
-    if (token == null || token.isEmpty) {
-      return null;
-    }
-
-    try {
-      final parts = token.split('.');
-
-      if (parts.length != 3) {
-        throw const FormatException('Invalid JWT');
-      }
-
-      final payload = jsonDecode(
-        utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))),
-      );
-
-      if (payload is! Map || payload['exp'] is! num) {
-        throw const FormatException('Invalid JWT claims');
-      }
-
-      final expiration = (payload['exp'] as num).toInt();
-
-      if (expiration <= DateTime.now().millisecondsSinceEpoch ~/ 1000) {
-        await _clearLocalSession();
-        return null;
-      }
-
-      final rawProfile = await _profileStorage.read(_profileKey);
-
-      if (rawProfile == null) {
-        await _clearLocalSession();
-        return null;
-      }
-
-      final profile = jsonDecode(rawProfile);
-
-      if (profile is! Map ||
-          profile['id'] != payload['sub'] ||
-          profile['email'] != payload['email']) {
-        await _clearLocalSession();
-        return null;
-      }
-
-      _sessionAccessToken = token;
-
-      return LocalProfile(
-        profile['id'] as String,
-        profile['name'] as String,
-        profile['email'] as String,
-      );
-    } on FormatException {
-      await _clearLocalSession();
-      return null;
-    }
-  }
-
-  /// Get the current access token for authenticated API requests.
-  Future<String?> getAccessToken() async {
-    return _sessionAccessToken ?? await _tokens.readAccessToken();
-  }
-
-  /// Sign out locally and remove the stored JWT.
-  Future<void> signOut() async {
-    await _clearLocalSession();
-  }
+  Future<void> clearDeletedSession() => _clearLocalSession();
 
   Future<void> _clearLocalSession() async {
-    _sessionAccessToken = null;
-
-    await _tokens.deleteAccessToken();
-    await _profileStorage.write(_profileKey, '');
+    _session = null;
+    _remember = false;
+    await _tokens.deleteSession();
+    await _profileStorage.delete(_legacyProfileKey);
   }
 
-  /// Password reset is not implemented by the current Backend yet.
+  String? _resetId;
+  String? _ticket;
+
+  Future<Map<String, Object?>> _resetCall(
+    String path,
+    Map<String, Object?> body,
+  ) async {
+    try {
+      return await _api.post(
+        '/api/auth/reset/$path',
+        body: body,
+        authenticated: false,
+      );
+    } on ApiException catch (e) {
+      throw AuthException(e.message);
+    }
+  }
+
   Future<ResetChallenge> requestReset(String email) async {
-    throw const AuthException(
-      'Chức năng quên mật khẩu chưa được kết nối máy chủ.',
+    final address = email.trim().toLowerCase();
+    final result = await _resetCall('request', {'email': address});
+    final id = result['challengeId'];
+    if (id is! String || id.isEmpty) {
+      throw const AuthException('Không nhận được phiên xác nhận.');
+    }
+    _resetId = id;
+    _ticket = null;
+    final now = DateTime.now();
+    return ResetChallenge(
+      address,
+      '',
+      now.add(const Duration(minutes: 10)),
+      now.add(const Duration(minutes: 1)),
     );
   }
 
-  void verify(ResetChallenge reset, String code) {
-    throw const AuthException('Chức năng xác nhận mã chưa được hỗ trợ.');
+  Future<void> verify(ResetChallenge reset, String code) async {
+    final result = await _resetCall('verify', {
+      'challengeId': _resetId,
+      'code': code.trim(),
+    });
+    final value = result['ticket'];
+    if (value is! String || value.isEmpty) {
+      throw const AuthException('Không thể xác nhận mã.');
+    }
+    _ticket = value;
   }
 
   Future<void> resetPassword(ResetChallenge reset, String password) async {
-    throw const AuthException('Chức năng đặt lại mật khẩu chưa được hỗ trợ.');
+    if (_ticket == null) {
+      throw const AuthException('Vui lòng xác nhận mã trước.');
+    }
+    await _resetCall('confirm', {
+      'challengeId': _resetId,
+      'ticket': _ticket,
+      'password': password,
+    });
+    _ticket = null;
+    _resetId = null;
+    await _clearLocalSession();
   }
 }

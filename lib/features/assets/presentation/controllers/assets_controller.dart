@@ -46,7 +46,7 @@ final class AssetsController extends ChangeNotifier {
         _items = List.unmodifiable(value);
         _failure = null;
       case Failure<List<AssetSummary>>(:final failure):
-        _items = const [];
+        if (failure.code == 'unauthorized') _items = const [];
         _failure = failure;
     }
     _isLoading = false;

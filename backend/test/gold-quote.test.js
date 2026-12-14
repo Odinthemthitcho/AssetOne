@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {goldQuote} from '../src/services/gold-quote.js';
+import {referenceQuote} from '../src/services/reference-quote.js';
+const now=Date.parse('2026-12-09T03:00:00Z');
+const row={type_code:'SJL1L10',buy:120000000,sell:125000000,update_time:now/1000};
+const get=async url=>{assert.match(url,/type=SJL1L10$/);return {success:true,data:[row]};};
+test('gold uses dealer buy price and converts exact product units',async()=>{for(const [unit,expected] of [['LUONG',120000000],['CHI',12000000],['GRAM',3200000]])assert.equal((await goldQuote('SJC-'+unit,get,now)).unitPrice,expected);});
+test('gold rejects stale, wrong product or absent buy quote',async()=>{for(const r of [{...row,update_time:1},{...row,type_code:'SJ9999'},{...row,buy:null}])await assert.rejects(goldQuote('SJC-LUONG',async()=>({success:true,data:[r]}),now),{status:502});});
+test('gold routes through reference quotes with source and symbol',async()=>{const r=await referenceQuote('metal','SJC-CHI',undefined,undefined,s=>goldQuote(s,get,now));assert.equal(r.data.unitPrice,12000000);assert.equal(r.data.symbol,'SJC-CHI');});

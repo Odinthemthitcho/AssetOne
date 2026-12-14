@@ -3,7 +3,10 @@ class ApiConfig {
 
   static const String baseUrl = String.fromEnvironment(
     'ASSETONE_API_BASE_URL',
-    defaultValue: 'http://10.0.2.2:3001',
+    defaultValue: String.fromEnvironment(
+      'API_BASE_URL',
+      defaultValue: 'http://10.0.2.2:3002',
+    ),
   );
 
   static const Duration connectTimeout = Duration(seconds: 10);

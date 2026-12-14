@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../accounts/presentation/pages/cash_accounts_page.dart';
 import '../data/portfolio_store.dart';
 import '../domain/portfolio_models.dart';
 import 'portfolio_inputs.dart';
@@ -10,7 +11,8 @@ enum PortfolioAction {
   sell('Bán'),
   value('Cập nhật định giá'),
   debtPayment('Ghi nhận trả nợ'),
-  redeemDeposit('Tất toán tiền gửi');
+  redeemDeposit('Tất toán tiền gửi'),
+  collectReceivable('Thu hồi khoản phải thu');
 
   const PortfolioAction(this.label);
 
@@ -126,6 +128,14 @@ class _PortfolioActionPageState extends State<PortfolioActionPage> {
             date: _date,
             note: note,
           );
+        case PortfolioAction.collectReceivable:
+          await widget.store.collectReceivable(
+            positionId: position.id,
+            principal: _vnd('principal'),
+            accountId: _account,
+            date: _date,
+            note: note,
+          );
       }
       if (mounted) Navigator.pop(context, true);
     } on PortfolioException catch (error) {
@@ -160,6 +170,7 @@ class _PortfolioActionPageState extends State<PortfolioActionPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     PortfolioSummaryCard(
+                      hidden: widget.store.balanceHidden,
                       label: position.name,
                       amount: position.marketValue,
                       icon: position.kind.icon,
@@ -216,13 +227,43 @@ class _PortfolioActionPageState extends State<PortfolioActionPage> {
                         ],
                         if (action == PortfolioAction.redeemDeposit)
                           _text('interest', 'Lãi thực nhận', money),
-                        if (action != PortfolioAction.value &&
-                            widget.store.accounts.isNotEmpty)
+                        if (action == PortfolioAction.collectReceivable)
+                          _text(
+                            'principal',
+                            'Tiền gốc thu hồi',
+                            money,
+                            required: true,
+                            positive: true,
+                          ),
+                      ],
+                    ),
+                    if (action == PortfolioAction.collectReceivable &&
+                        widget.store.accounts.isEmpty)
+                      OutlinedButton(
+                        onPressed: () async {
+                          await openCashAction(
+                            context,
+                            widget.store,
+                            CashAction.create,
+                          );
+                          if (mounted) setState(() {});
+                        },
+                        child: const Text('Tạo tài khoản nhận tiền'),
+                      ),
+                    if (action != PortfolioAction.value &&
+                        widget.store.accounts.isNotEmpty)
+                      PortfolioSection(
+                        title: 'Tài khoản thanh toán',
+                        icon: Icons.payments_outlined,
+                        children: [
                           PortfolioAccountInput(
+                            hidden: widget.store.balanceHidden,
                             accounts: widget.store.accounts,
                             value: _account,
                             label:
                                 action == PortfolioAction.sell ||
+                                    action ==
+                                        PortfolioAction.collectReceivable ||
                                     action == PortfolioAction.redeemDeposit
                                 ? 'Nhận tiền vào tài khoản'
                                 : 'Trừ tiền từ tài khoản',
@@ -231,14 +272,20 @@ class _PortfolioActionPageState extends State<PortfolioActionPage> {
                               _error = null;
                             }),
                           ),
-                        if (action != PortfolioAction.value)
+                        ],
+                      ),
+                    if (action != PortfolioAction.value)
+                      PortfolioSection(
+                        title: 'Ghi chú giao dịch',
+                        icon: Icons.notes,
+                        children: [
                           _text(
                             'note',
                             'Ghi chú (tùy chọn)',
                             PortfolioFieldType.note,
                           ),
-                      ],
-                    ),
+                        ],
+                      ),
                     if (_trade ||
                         action == PortfolioAction.debtPayment ||
                         action == PortfolioAction.redeemDeposit)
@@ -279,21 +326,25 @@ class _PortfolioActionPageState extends State<PortfolioActionPage> {
     );
   }
 
+  String _masked(int v) =>
+      widget.store.balanceHidden ? '••••••' : PortfolioAmounts.formatVnd(v);
   Widget _summary() {
     try {
       if (action == PortfolioAction.redeemDeposit) {
         return PortfolioSummaryCard(
+          hidden: widget.store.balanceHidden,
           label: 'Tổng tiền nhận',
           amount: position.cost + _vnd('interest'),
-          rows: {'Gốc tiền gửi': PortfolioAmounts.formatVnd(position.cost)},
+          rows: {'Gốc tiền gửi': _masked(position.cost)},
         );
       }
       if (action == PortfolioAction.debtPayment) {
         return PortfolioSummaryCard(
+          hidden: widget.store.balanceHidden,
           label: 'Tổng tiền trả',
           amount: _vnd('principal') + _vnd('interest') + _vnd('fee'),
           rows: {
-            'Dư nợ sau khi trả': PortfolioAmounts.formatVnd(
+            'Dư nợ sau khi trả': _masked(
               position.marketValue - _vnd('principal'),
             ),
           },
@@ -306,11 +357,12 @@ class _PortfolioActionPageState extends State<PortfolioActionPage> {
       final fees = _vnd('fee');
       final buy = action == PortfolioAction.buy;
       return PortfolioSummaryCard(
+        hidden: widget.store.balanceHidden,
         label: buy ? 'Tổng tiền mua' : 'Tiền bán sau phí',
         amount: buy ? gross + fees : gross - fees,
         rows: {
-          'Giá trị giao dịch': PortfolioAmounts.formatVnd(gross),
-          'Tổng phí và thuế': PortfolioAmounts.formatVnd(fees),
+          'Giá trị giao dịch': _masked(gross),
+          'Tổng phí và thuế': _masked(fees),
         },
       );
     } on FormatException {

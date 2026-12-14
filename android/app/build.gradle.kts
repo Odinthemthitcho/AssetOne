@@ -4,6 +4,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val signForUpload = providers.gradleProperty("assetoneSignRelease").orNull == "true"
+
 android {
     namespace = "com.example.assetone"
     compileSdk = flutter.compileSdkVersion
@@ -15,21 +17,40 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        // Keep the original application ID for existing installations.
         applicationId = "com.example.assetone"
+        manifestPlaceholders["assetoneLabel"] = "AssetOne"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
+        targetSdk = maxOf(36, flutter.targetSdkVersion)
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    if (signForUpload) {
+        signingConfigs.create("upload") {
+            fun required(name: String): String =
+                providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+                    ?: error("Missing $name for AssetOne upload signing")
+            storeFile = file(required("ASSETONE_UPLOAD_STORE_FILE"))
+            storePassword = required("ASSETONE_UPLOAD_STORE_PASSWORD")
+            keyAlias = required("ASSETONE_UPLOAD_KEY_ALIAS")
+            keyPassword = required("ASSETONE_UPLOAD_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
+        debug {
+            if (project.hasProperty("assetonePreview")) {
+                applicationIdSuffix = ".preview"
+                manifestPlaceholders["assetoneLabel"] = "AssetOne Test"
+            }
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            if (signForUpload) signingConfig = signingConfigs.getByName("upload")
+            isMinifyEnabled = true
+            isShrinkResources = true
         }
     }
 }

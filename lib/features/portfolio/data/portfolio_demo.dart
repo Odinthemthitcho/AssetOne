@@ -224,6 +224,24 @@ _PortfolioState _demoPortfolio() {
     interest: 2300000,
   );
   snapshot(duePayment);
+  state.budgets[monthKey(now)] = 8000000;
+  for (final (category, amount) in [
+    ('Lương', 12000000),
+    ('Ăn uống', 1380000),
+    ('Đi lại', 420000),
+    ('Nhà ở', 3200000),
+  ]) {
+    final income = category == 'Lương';
+    state.append(
+      income ? EntryKind.income : EntryKind.expense,
+      '$category · Tài khoản thanh toán',
+      amount,
+      now,
+      accountId: bank,
+      category: category,
+      cashDelta: income ? amount : -amount,
+    );
+  }
   snapshot(daysFromNow(0));
   return state;
 }

@@ -3,13 +3,13 @@ import sql from 'mssql';
 
 const dbConfig = {
   server: process.env.DB_HOST,
-  port: Number(process.env.DB_PORT),
+  port: Number(process.env.DB_PORT || 1433),
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
 
   options: {
-    encrypt: process.env.DB_ENCRYPT === 'true',
+    encrypt: process.env.DB_ENCRYPT !== 'false',
     trustServerCertificate:
       process.env.DB_TRUST_SERVER_CERTIFICATE === 'true',
   },
@@ -28,8 +28,9 @@ let poolPromise;
 
 export async function getPool() {
   if (!poolPromise) {
-    poolPromise = new sql.ConnectionPool(dbConfig)
-      .connect()
+    const pool = new sql.ConnectionPool(dbConfig);
+    pool.on('error', () => console.error('SQL Server pool error'));
+    poolPromise = pool.connect()
       .catch((error) => {
         poolPromise = null;
         throw error;

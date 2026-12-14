@@ -1,8 +1,18 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/attachments/local_documents.dart';
+import '../../../core/network/api_client.dart';
+import '../../verification/verification_page.dart';
 import '../data/portfolio_store.dart';
+import '../data/market_valuation.dart';
+import '../domain/market_quote.dart';
+import '../domain/market_history.dart';
+import '../domain/investment_report.dart';
+import '../domain/reference_valuation.dart';
 import '../domain/portfolio_models.dart';
+import 'asset_appraisal_page.dart';
+import 'live_stock_card.dart';
+import 'market_history_card.dart';
 import 'portfolio_action_page.dart';
 import 'portfolio_fields.dart';
 import 'portfolio_form_page.dart';
@@ -29,10 +39,12 @@ class PortfolioCategoryPage extends StatefulWidget {
     super.key,
     required this.store,
     required this.kind,
+    this.verificationApi,
   });
 
   final PortfolioStore store;
   final AssetKind kind;
+  final ApiClient? verificationApi;
 
   @override
   State<PortfolioCategoryPage> createState() => _PortfolioCategoryPageState();
@@ -49,7 +61,11 @@ class _PortfolioCategoryPageState extends State<PortfolioCategoryPage> {
     final added = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => PortfolioFormPage(store: widget.store, kind: kind),
+        builder: (_) => PortfolioFormPage(
+          store: widget.store,
+          kind: kind,
+          verificationApi: widget.verificationApi,
+        ),
       ),
     );
     if (added == true && mounted) {
@@ -63,7 +79,8 @@ class _PortfolioCategoryPageState extends State<PortfolioCategoryPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final debt = kind == AssetKind.debt;
-    final money = PortfolioAmounts.formatVnd;
+    String money(int v) =>
+        widget.store.balanceHidden ? '••••••' : PortfolioAmounts.formatVnd(v);
     return Scaffold(
       appBar: AppBar(title: Text(kind.label)),
       body: ListenableBuilder(
@@ -88,6 +105,8 @@ class _PortfolioCategoryPageState extends State<PortfolioCategoryPage> {
             (sum, asset) => sum + asset.marketValue,
           );
           final cost = active.fold<int>(0, (sum, asset) => sum + asset.cost);
+          final performance = InvestmentReport.read(active, const []);
+          final unrealized = performance.unrealized;
           final filtered = all.where((asset) {
             if (!_showClosed && asset.closed) return false;
             return asset.name.toLowerCase().contains(_query) ||
@@ -97,12 +116,22 @@ class _PortfolioCategoryPageState extends State<PortfolioCategoryPage> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 95),
             children: [
               PortfolioSummaryCard(
+                hidden: widget.store.balanceHidden,
                 label: debt ? 'Tổng dư nợ' : 'Tổng giá trị hiện tại',
                 amount: total,
                 icon: kind.icon,
                 rows: {
                   if (!debt) kind.costLabel: money(cost),
-                  if (!debt) 'Lãi / lỗ chưa thực hiện': money(total - cost),
+                  if (unrealized != null || performance.unknownPositions > 0)
+                    'Lãi/lỗ chưa thực hiện': widget.store.balanceHidden
+                        ? '••••••'
+                        : unrealized == null
+                        ? 'Chưa đủ dữ liệu'
+                        : InvestmentReport.formatVnd(unrealized),
+                  if (performance.unknownPositions > 0)
+                    'Hồ sơ thiếu định giá hoặc giá vốn': performance
+                        .unknownPositions
+                        .toString(),
                   debt ? 'Khoản nợ đang trả' : 'Tài sản đang nắm giữ': active
                       .length
                       .toString(),
@@ -180,6 +209,7 @@ class _PortfolioCategoryPageState extends State<PortfolioCategoryPage> {
                         builder: (_) => PortfolioPositionPage(
                           store: widget.store,
                           positionId: asset.id,
+                          verificationApi: widget.verificationApi,
                         ),
                       ),
                     ),
@@ -202,12 +232,15 @@ class _PortfolioCategoryPageState extends State<PortfolioCategoryPage> {
                             asset.symbol != asset.name)
                           asset.symbol,
                         if (asset.closed) debt ? 'Đã trả hết' : 'Đã đóng',
-                        if (!asset.closed &&
+                        if (!widget.store.balanceHidden &&
+                            !asset.closed &&
                             (asset.kind.isQuantityBased || !debt))
                           asset.kind.isQuantityBased
                               ? '${asset.quantity} ${asset.details['unit'] ?? asset.kind.unitLabel}'
                                     .trim()
                               : 'Vốn ${money(asset.cost)}',
+                        if (!widget.store.balanceHidden && !asset.closed)
+                          valuationLabel(asset),
                       ].join(' · '),
                     ),
                     trailing: Text(
@@ -257,10 +290,12 @@ class PortfolioPositionPage extends StatefulWidget {
     super.key,
     required this.store,
     required this.positionId,
+    this.verificationApi,
   });
 
   final PortfolioStore store;
   final String positionId;
+  final ApiClient? verificationApi;
 
   @override
   State<PortfolioPositionPage> createState() => _PortfolioPositionPageState();
@@ -268,6 +303,38 @@ class PortfolioPositionPage extends StatefulWidget {
 
 class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
   bool _deleting = false;
+  bool _marketBusy = false;
+  Future<void> _refreshMarket(Position position) async {
+    final api = widget.verificationApi;
+    if (api == null || _marketBusy || widget.store.isDemo) return;
+    setState(() {
+      _marketBusy = true;
+      _error = null;
+    });
+    try {
+      final quote = await fetchMarketQuote(
+        api,
+        position.kind,
+        marketSymbolForPosition(position),
+      );
+      if (!mounted) return;
+      await widget.store.applyMarketQuote(
+        expected: position,
+        quote: quote,
+        enableMarket: true,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Đã cập nhật giá thị trường')),
+        );
+      }
+    } catch (error) {
+      if (mounted) setState(() => _error = 'Không cập nhật được giá: $error');
+    } finally {
+      if (mounted) setState(() => _marketBusy = false);
+    }
+  }
+
   String? _error;
 
   Future<void> _delete(Position position) async {
@@ -326,6 +393,92 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
     }
   }
 
+  bool _canAppraise(Position position) {
+    if (position.closed || widget.verificationApi == null) return false;
+    if (position.kind == AssetKind.vehicle) return true;
+    final city = position.details['province']?.toLowerCase() ?? '';
+    return position.kind == AssetKind.realEstate &&
+        const [
+          'Đất nền',
+          'Nhà phố',
+        ].contains(position.details['propertyType']) &&
+        (city.isEmpty ||
+            [
+              'tp.hcm',
+              'tphcm',
+              'hồ chí minh',
+              'tp. hồ chí minh',
+            ].contains(city));
+  }
+
+  Future<void> _appraise(Position position) async {
+    final api = widget.verificationApi;
+    if (api == null) return;
+    final fields = position.details;
+    final brand = fields['brand'] ?? '';
+    final initial = position.kind == AssetKind.vehicle
+        ? {
+            'brand': brand,
+            'model': position.name.replaceFirst(
+              RegExp('^${RegExp.escape(brand)} +', caseSensitive: false),
+              '',
+            ),
+            'year': fields['modelYear'] ?? '',
+            'variant': fields['trim'] ?? '',
+            'mileage': fields['mileageKm'] ?? '',
+          }
+        : {
+            'district': fields['district'] ?? '',
+            'ward': fields['ward'] ?? '',
+            'street': fields['street'] ?? '',
+            'areaM2': fields['area'] ?? '',
+            'listingType': fields['propertyType'] == 'Nhà phố' ? 'nha' : 'dat',
+          };
+    final reference = await Navigator.of(context).push<ReferenceValuation>(
+      MaterialPageRoute(
+        builder: (_) =>
+            AssetAppraisalPage(kind: position.kind, api: api, initial: initial),
+      ),
+    );
+    if (!mounted || reference == null) return;
+    bool differs(String key) {
+      final original = initial[key]?.trim().toLowerCase() ?? '';
+      return original.isNotEmpty &&
+          original != reference.identity[key]?.toLowerCase();
+    }
+
+    final vehicle = position.kind == AssetKind.vehicle;
+    final keys = vehicle
+        ? ['brand', 'model', 'year']
+        : ['listingType', 'district', 'ward', 'areaM2'];
+    final differentVariant =
+        vehicle &&
+        reference.identity['variant']?.isNotEmpty == true &&
+        !isYearInVehicleVariant(initial['variant']) &&
+        differs('variant');
+    if (keys.any(differs) || differentVariant) {
+      setState(
+        () => _error =
+            'Thông tin tra giá khác hồ sơ. Hãy dùng đúng tài sản để ghi định giá.',
+      );
+      return;
+    }
+    try {
+      await widget.store.applyReferenceValuation(position, reference);
+      if (!mounted) return;
+      setState(() => _error = null);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Đã lưu giá tham khảo.')));
+    } on PortfolioException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } on Exception {
+      if (mounted) {
+        setState(() => _error = 'Chưa thể lưu định giá. Hãy thử lại.');
+      }
+    }
+  }
+
   Future<void> _edit(Position position) async {
     final changed = await showDialog<bool>(
       context: context,
@@ -352,6 +505,9 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
   }
 
   List<PortfolioAction> _actions(Position position) {
+    if (position.isReceivable) {
+      return [if (!position.closed) PortfolioAction.collectReceivable];
+    }
     if (position.kind == AssetKind.debt) {
       return [if (!position.closed) PortfolioAction.debtPayment];
     }
@@ -379,7 +535,9 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
         }
         final kind = position.kind;
         final debt = kind == AssetKind.debt;
-        final money = PortfolioAmounts.formatVnd;
+        String money(int v) => widget.store.balanceHidden
+            ? '••••••'
+            : PortfolioAmounts.formatVnd(v);
         final activities =
             widget.store.activity
                 .where((event) => event.positionId == position.id)
@@ -413,8 +571,11 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
                 ),
                 const SizedBox(height: 10),
                 PortfolioSummaryCard(
+                  hidden: widget.store.balanceHidden,
                   label: debt
                       ? 'Dư nợ gốc hiện tại'
+                      : position.isReceivable
+                      ? 'Gốc còn phải thu'
                       : kind == AssetKind.realEstate
                       ? 'Giá trị phần sở hữu'
                       : kind.currentLabel ?? 'Giá trị hiện tại',
@@ -423,13 +584,15 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
                   rows: {
                     if (position.symbol.isNotEmpty)
                       'Mã tài sản': position.symbol,
-                    if (kind.isQuantityBased)
+                    if (!widget.store.balanceHidden && kind.isQuantityBased)
                       'Số lượng nắm giữ':
                           '${position.quantity} ${position.details['unit'] ?? kind.unitLabel}'
                               .trim(),
                     kind.costLabel: money(position.cost),
-                    if (!debt)
-                      'Lãi / lỗ chưa thực hiện': money(position.profit),
+                    if (position.tracksHoldingProfit)
+                      'Lãi/lỗ chưa thực hiện': widget.store.balanceHidden
+                          ? '••••••'
+                          : InvestmentReport.holdingProfitLabel(position),
                     if (debt)
                       'Gốc đã trả': money(position.cost - position.marketValue),
                     kind.startLabel: portfolioDate(
@@ -441,6 +604,92 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
                       position.updatedAt,
                     ),
                   },
+                ),
+                if (position.details['balanceMode'] == 'address_snapshot')
+                  PortfolioSection(
+                    title: 'Nguồn số dư ban đầu',
+                    icon: Icons.account_balance_wallet_outlined,
+                    children: [
+                      SelectableText(position.details['walletAddress'] ?? ''),
+                      Text('Nguồn: ${position.details['balanceSource'] ?? ''}'),
+                      Text(
+                        'Đọc lúc: ${position.details['balanceCheckedAt'] ?? ''}',
+                      ),
+                      const Text(
+                        'Số dư được ghi nhận khi tạo hồ sơ. Các giao dịch sau đó được ghi sổ thủ công; chưa tự đồng bộ số dư ví.',
+                      ),
+                    ],
+                  ),
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.show_chart),
+                    title: const Text('Nguồn định giá'),
+                    subtitle: Text(
+                      widget.store.balanceHidden
+                          ? 'Đã ẩn số liệu'
+                          : valuationLabel(position),
+                    ),
+                    trailing:
+                        !position.closed &&
+                            supportsMarketQuote(
+                              position.kind,
+                              marketSymbolForPosition(position),
+                            ) &&
+                            widget.verificationApi != null &&
+                            !widget.store.isDemo
+                        ? IconButton(
+                            tooltip: 'Áp dụng giá thị trường',
+                            onPressed: _marketBusy
+                                ? null
+                                : () => _refreshMarket(position),
+                            icon: const Icon(Icons.sync),
+                          )
+                        : null,
+                  ),
+                ),
+                if (_marketBusy) const LinearProgressIndicator(),
+                if (_canAppraise(position))
+                  OutlinedButton.icon(
+                    onPressed: widget.store.busy
+                        ? null
+                        : () => _appraise(position),
+                    icon: const Icon(Icons.manage_search),
+                    label: const Text('Tra giá tham khảo'),
+                  ),
+                if (!widget.store.balanceHidden &&
+                    !widget.store.isDemo &&
+                    (kind == AssetKind.stock || kind == AssetKind.etf) &&
+                    position.symbol.isNotEmpty)
+                  if (widget.verificationApi
+                      case final EventStreamApiClient stream)
+                    LiveStockCard(
+                      key: ValueKey(position.symbol),
+                      api: stream,
+                      symbol: position.symbol,
+                    ),
+                if (!debt && !widget.store.balanceHidden)
+                  _AssetPriceHistory(
+                    position: position,
+                    store: widget.store,
+                    activities: activities,
+                    api: widget.verificationApi,
+                  ),
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.verified_user_outlined),
+                    title: const Text('Xác minh tài sản'),
+                    subtitle: const Text('Kiểm tra chứng cứ và giá tham khảo'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => AssetVerificationPage(
+                          api: widget.verificationApi,
+                          asset: positionVerification(position),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
                 if (_error case final message?)
                   Padding(
@@ -467,7 +716,7 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
                       ],
                     ),
                   ),
-                if (details.isNotEmpty) ...[
+                if (!widget.store.balanceHidden && details.isNotEmpty) ...[
                   const SizedBox(height: 10),
                   PortfolioSection(
                     title: 'Thông tin chi tiết',
@@ -569,6 +818,46 @@ class _PortfolioPositionPageState extends State<PortfolioPositionPage> {
     }
     if (position.details['note'] case final note?) rows['Ghi chú'] = note;
     return rows;
+  }
+}
+
+class _AssetPriceHistory extends StatelessWidget {
+  const _AssetPriceHistory({
+    required this.position,
+    required this.store,
+    required this.activities,
+    required this.api,
+  });
+  final Position position;
+  final PortfolioStore store;
+  final List<LedgerEntry> activities;
+  final ApiClient? api;
+
+  @override
+  Widget build(BuildContext context) {
+    final symbol = marketSymbolForPosition(position);
+    final supported = supportsMarketQuote(position.kind, symbol);
+    final recorded = [
+      for (final entry in activities)
+        if (entry.type == EntryKind.valuation)
+          MarketObservation(
+            entry.date,
+            entry.amount.toDouble(),
+            'Định giá đã ghi sổ',
+          ),
+    ];
+    if (!supported && recorded.isEmpty) return const SizedBox.shrink();
+    return MarketHistoryCard(
+      kind: position.kind,
+      symbol: symbol,
+      unit: position.details['unit'] ?? position.kind.unitLabel,
+      supported: supported,
+      local: store.marketObservations(position.kind, symbol),
+      purchases: purchasesFor([position], activities, position.kind, symbol),
+      api: api,
+      demo: store.isDemo,
+      recorded: recorded,
+    );
   }
 }
 

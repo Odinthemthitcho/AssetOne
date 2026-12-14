@@ -19,3 +19,11 @@ abstract interface class ApiClient {
 
   Future<Map<String, Object?>> delete(String path, {bool authenticated = true});
 }
+
+/// Reads authenticated server-sent events through the existing API connection.
+abstract interface class EventStreamApiClient {
+  Stream<Map<String, Object?>> getEvents(
+    String path, {
+    required Map<String, String> query,
+  });
+}

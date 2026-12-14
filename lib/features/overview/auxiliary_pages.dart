@@ -1,8 +1,19 @@
 import 'package:flutter/material.dart';
+import 'planning_page.dart';
+import 'package:flutter/services.dart';
+import '../../core/attachments/local_documents.dart';
+import '../portfolio/domain/activity_csv.dart';
+import '../accounts/presentation/pages/cash_accounts_page.dart';
+import 'backup_page.dart';
+import '../portfolio/presentation/portfolio_category_page.dart';
 
-import '../../core/theme/app_colors.dart';
+import '../../core/network/api_client.dart';
+import '../portfolio/domain/market_history.dart';
+import '../portfolio/presentation/market_history_card.dart';
 import '../portfolio/data/portfolio_store.dart';
 import '../portfolio/domain/portfolio_models.dart';
+import '../portfolio/domain/market_quote.dart';
+import '../portfolio/domain/investment_report.dart';
 
 class AssetOneActivityPage extends StatefulWidget {
   const AssetOneActivityPage({super.key, required this.store});
@@ -29,7 +40,54 @@ enum _ActivityFilter {
 }
 
 class _AssetOneActivityPageState extends State<AssetOneActivityPage> {
+  Future<void> _export(
+    List<LedgerEntry> entries,
+    Map<String, String> names,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Xuất giao dịch CSV?'),
+        content: Text(
+          'Tệp chứa số tiền, tên tài khoản và ghi chú của ${entries.length} giao dịch đã lọc. Hãy chọn nơi lưu riêng tư.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Chọn nơi lưu'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || widget.store.balanceHidden) return;
+    try {
+      final saved = await const MethodChannel(
+        'vn.assetone.assetone/documents',
+      ).invokeMethod<bool>('saveCsv', activityCsv(entries, names));
+      if (mounted && saved == true) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Đã lưu tệp CSV.')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Không lưu được tệp. Hãy chọn nơi khác hoặc lọc ít giao dịch hơn.',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   String _query = '';
+  DateTimeRange? _range;
   _ActivityFilter _filter = _ActivityFilter.all;
 
   @override
@@ -49,6 +107,11 @@ class _AssetOneActivityPageState extends State<AssetOneActivityPage> {
         }
 
         final entries = store.activity.where((entry) {
+          final d = DateUtils.dateOnly(entry.date);
+          if (_range != null &&
+              (d.isBefore(_range!.start) || d.isAfter(_range!.end))) {
+            return false;
+          }
           return _filter.accepts(entry) &&
               '${entry.title} ${entry.type.label} ${accountLabel(entry)} ${entry.note}'
                   .toLowerCase()
@@ -77,6 +140,28 @@ class _AssetOneActivityPageState extends State<AssetOneActivityPage> {
                       spacing: 8,
                       runSpacing: 4,
                       children: [
+                        InputChip(
+                          avatar: const Icon(Icons.date_range, size: 17),
+                          label: Text(
+                            _range == null
+                                ? 'Chọn thời gian'
+                                : '${_formatDate(_range!.start)} – ${_formatDate(_range!.end)}',
+                          ),
+                          onDeleted: _range == null
+                              ? null
+                              : () => setState(() => _range = null),
+                          onPressed: () async {
+                            final r = await showDateRangePicker(
+                              context: context,
+                              firstDate: DateTime(1900),
+                              lastDate: DateTime.now(),
+                              initialDateRange: _range,
+                            );
+                            if (r != null && mounted) {
+                              setState(() => _range = r);
+                            }
+                          },
+                        ),
                         for (final filter in _ActivityFilter.values)
                           ChoiceChip(
                             label: Text(filter.label),
@@ -87,6 +172,23 @@ class _AssetOneActivityPageState extends State<AssetOneActivityPage> {
                           ),
                       ],
                     ),
+                    if (LocalDocuments.available &&
+                        entries.isNotEmpty &&
+                        !store.balanceHidden)
+                      TextButton.icon(
+                        onPressed: () => _export(entries, accountNames),
+                        icon: const Icon(Icons.download_outlined),
+                        label: const Text('Xuất CSV'),
+                      ),
+                    if (entries.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          store.balanceHidden
+                              ? '${entries.length} giao dịch'
+                              : '${entries.length} giao dịch · Biến động tiền ${PortfolioAmounts.formatVnd(entries.fold<int>(0, (v, e) => v + e.cashDelta))}',
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -125,6 +227,19 @@ class _AssetOneActivityPageState extends State<AssetOneActivityPage> {
                           ),
                         _ActivityRow(
                           entry: entry,
+                          onEdit:
+                              store.balanceHidden ||
+                                  (entry.type != EntryKind.income &&
+                                      entry.type != EntryKind.expense)
+                              ? null
+                              : () => openCashAction(
+                                  context,
+                                  store,
+                                  entry.type == EntryKind.income
+                                      ? CashAction.income
+                                      : CashAction.expense,
+                                  previous: entry,
+                                ),
                           accountLabel: accountLabel(entry),
                           balanceHidden: store.balanceHidden,
                         ),
@@ -141,7 +256,9 @@ class _AssetOneActivityPageState extends State<AssetOneActivityPage> {
 }
 
 class _ActivityRow extends StatelessWidget {
+  final VoidCallback? onEdit;
   const _ActivityRow({
+    this.onEdit,
     required this.entry,
     required this.accountLabel,
     required this.balanceHidden,
@@ -156,7 +273,9 @@ class _ActivityRow extends StatelessWidget {
     final cashDelta = entry.cashDelta;
     final visibleAmount = cashDelta == 0 ? entry.amount : cashDelta;
     final prefix = cashDelta > 0 ? '+' : '';
-    final amountColor = cashDelta > 0 ? AppColors.accent : AppColors.foreground;
+    final amountColor = cashDelta > 0
+        ? Theme.of(context).colorScheme.primary
+        : Theme.of(context).colorScheme.onSurface;
     final caption = [
       entry.type.label,
       accountLabel,
@@ -169,7 +288,9 @@ class _ActivityRow extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             CircleAvatar(
-              backgroundColor: AppColors.surfaceElevated,
+              backgroundColor: Theme.of(
+                context,
+              ).colorScheme.surfaceContainerHighest,
               foregroundColor: amountColor,
               child: Icon(
                 cashDelta > 0
@@ -191,6 +312,12 @@ class _ActivityRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(caption, style: Theme.of(context).textTheme.bodySmall),
+                  if (onEdit != null)
+                    TextButton.icon(
+                      onPressed: onEdit,
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Sửa giao dịch'),
+                    ),
                   if (visibleAmount != 0) ...[
                     const SizedBox(height: 4),
                     Text(
@@ -210,26 +337,28 @@ class _ActivityRow extends StatelessWidget {
   }
 }
 
+/// Main Market tab: each saved position gets its own chart and purchase history.
 class AssetOneMarketPage extends StatefulWidget {
-  const AssetOneMarketPage({super.key, required this.store});
+  const AssetOneMarketPage({
+    super.key,
+    required this.store,
+    this.api,
+    this.onRefreshPrices,
+    this.refreshingPrices = false,
+    this.priceStatus,
+  });
 
   final PortfolioStore store;
+  final ApiClient? api;
+  final VoidCallback? onRefreshPrices;
+  final bool refreshingPrices;
+  final String? priceStatus;
 
   @override
   State<AssetOneMarketPage> createState() => _AssetOneMarketPageState();
 }
 
 class _AssetOneMarketPageState extends State<AssetOneMarketPage> {
-  static const _quotedKinds = {
-    AssetKind.stock,
-    AssetKind.etf,
-    AssetKind.bond,
-    AssetKind.fund,
-    AssetKind.crypto,
-    AssetKind.foreignCurrency,
-    AssetKind.metal,
-  };
-
   String _query = '';
 
   @override
@@ -240,32 +369,47 @@ class _AssetOneMarketPageState extends State<AssetOneMarketPage> {
       builder: (context, child) {
         final positions = store.positions.where((position) {
           return !position.closed &&
-              _quotedKinds.contains(position.kind) &&
               '${position.symbol} ${position.name} ${position.kind.label}'
                   .toLowerCase()
                   .contains(_query);
         }).toList()..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-
+        final entries = store.activity;
         return CustomScrollView(
           key: const PageStorageKey('assetone-market'),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
               sliver: SliverToBoxAdapter(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Định giá đã lưu',
+                      'Thị trường & biểu đồ tài sản',
                       style: Theme.of(context).textTheme.titleLarge,
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      store.isDemo
-                          ? 'Nguồn dữ liệu là danh mục khách trên thiết bị.'
-                          : 'Nguồn dữ liệu là danh mục của bạn trên thiết bị.',
+                      'Lãi/lỗ của từng tài sản dựa trên định giá và giá vốn đã ghi nhận.',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
+                    if (widget.onRefreshPrices != null) ...[
+                      const SizedBox(height: 8),
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(44, 44),
+                        ),
+                        onPressed: widget.refreshingPrices
+                            ? null
+                            : widget.onRefreshPrices,
+                        child: Text(
+                          widget.refreshingPrices
+                              ? 'Đang đồng bộ giá…'
+                              : 'Đồng bộ giá tài sản',
+                        ),
+                      ),
+                      if (widget.priceStatus case final status?)
+                        Semantics(liveRegion: true, child: Text(status)),
+                    ],
                     const SizedBox(height: 12),
                     TextField(
                       onChanged: (value) =>
@@ -274,6 +418,11 @@ class _AssetOneMarketPageState extends State<AssetOneMarketPage> {
                         prefixIcon: Icon(Icons.search),
                         labelText: 'Tìm theo mã hoặc tên tài sản',
                       ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '${positions.length} hồ sơ đang theo dõi',
+                      style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
                 ),
@@ -296,35 +445,12 @@ class _AssetOneMarketPageState extends State<AssetOneMarketPage> {
                   itemCount: positions.length,
                   itemBuilder: (context, index) {
                     final position = positions[index];
-                    return Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              position.symbol.isEmpty ||
-                                      position.symbol == position.name
-                                  ? position.name
-                                  : '${position.symbol} · ${position.name}',
-                              style: Theme.of(context).textTheme.titleMedium,
-                            ),
-                            Text(
-                              '${position.kind.label} · ${_formatDate(position.updatedAt)}',
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              store.balanceHidden
-                                  ? '••••••'
-                                  : PortfolioAmounts.formatVnd(
-                                      position.marketValue,
-                                    ),
-                              style: _amountStyle(context, AppColors.accent),
-                            ),
-                          ],
-                        ),
-                      ),
+                    return _SavedAssetMarketCard(
+                      key: ValueKey(position.id),
+                      position: position,
+                      store: store,
+                      entries: entries,
+                      api: widget.api,
                     );
                   },
                 ),
@@ -332,6 +458,228 @@ class _AssetOneMarketPageState extends State<AssetOneMarketPage> {
           ],
         );
       },
+    );
+  }
+}
+
+class _SavedAssetMarketCard extends StatelessWidget {
+  const _SavedAssetMarketCard({
+    super.key,
+    required this.position,
+    required this.store,
+    required this.entries,
+    this.api,
+  });
+  final Position position;
+  final PortfolioStore store;
+  final List<LedgerEntry> entries;
+  final ApiClient? api;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = position;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final hidden = store.balanceHidden;
+    final profit = p.profit;
+    final showsValue = !p.tracksHoldingProfit || p.hasValuation;
+    final symbol = marketSymbolForPosition(p);
+    final supported = supportsMarketQuote(p.kind, symbol);
+    final local = <MarketObservation>[
+      ...store.marketObservations(p.kind, symbol),
+    ];
+    // Preserve the latest actual quote stored before the history feature existed.
+    if (supported && p.details['valuationMode'] != 'manual') {
+      final point = MarketObservation.read({
+        'observedAt': p.details['quoteObservedAt'],
+        'unitPrice': p.details['quoteUnitPrice'],
+      }, p.details['valuationSource'] ?? '');
+      if (point != null) local.add(point);
+    }
+    final buys = hidden
+        ? <PurchasePoint>[]
+        : purchasesFor([p], entries, p.kind, symbol);
+    final quantity = double.tryParse(p.quantity);
+    final average =
+        !hidden &&
+            p.kind.isQuantityBased &&
+            quantity != null &&
+            quantity.isFinite &&
+            quantity > 0 &&
+            p.cost > 0
+        ? p.cost / quantity
+        : null;
+    final unit =
+        p.details['unit'] ??
+        (p.kind == AssetKind.crypto || p.kind == AssetKind.foreignCurrency
+            ? symbol
+            : p.kind == AssetKind.stock
+            ? 'cổ phiếu'
+            : 'đơn vị');
+    final recorded = hidden || supported
+        ? <MarketObservation>[]
+        : [
+            for (final e in entries)
+              if (e.positionId == p.id &&
+                  e.type == EntryKind.valuation &&
+                  e.amount > 0)
+                MarketObservation(
+                  e.date,
+                  e.amount.toDouble(),
+                  'Định giá do người dùng ghi nhận',
+                ),
+          ];
+    String money(int value) =>
+        hidden ? '••••••' : PortfolioAmounts.formatVnd(value);
+    Widget metric(String label, String value, {Color? color}) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: theme.textTheme.bodySmall)),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: color,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Material(
+        color: colors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 44,
+                    height: 44,
+                    decoration: BoxDecoration(
+                      color: colors.primary.withValues(alpha: .12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(Icons.show_chart, color: colors.primary),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          p.name,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          [
+                            p.kind.label,
+                            if (symbol.isNotEmpty) symbol,
+                          ].join(' · '),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              MarketHistoryCard(
+                key: ValueKey('${p.id}:$symbol'),
+                kind: p.kind,
+                symbol: symbol,
+                unit: unit,
+                supported: supported,
+                api: supported && !store.isDemo ? api : null,
+                local: local,
+                purchases: buys,
+                averageCost: average,
+                averageLabel: 'Giá vốn bình quân hiện tại',
+                recorded: recorded,
+                hidePurchases: hidden,
+                demo: store.isDemo,
+              ),
+              const SizedBox(height: 12),
+              Material(
+                color: colors.primary.withValues(alpha: .07),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: colors.outlineVariant),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        p.kind == AssetKind.debt
+                            ? 'Dư nợ đã ghi nhận'
+                            : 'Giá trị tài sản đang nắm giữ',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        showsValue || hidden
+                            ? money(p.marketValue)
+                            : 'Chờ định giá',
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          color: colors.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (!hidden && showsValue)
+                        Text(
+                          valuationLabel(p),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                      const Divider(),
+                      if (p.kind.isQuantityBased)
+                        metric(
+                          'Số lượng',
+                          hidden ? '••••••' : '${p.quantity} $unit',
+                        ),
+                      if (p.kind != AssetKind.debt)
+                        metric('Giá vốn ghi nhận', money(p.cost)),
+                      if (p.kind.isQuantityBased && average != null)
+                        metric(
+                          'Giá vốn bình quân / đơn vị',
+                          average >= 1
+                              ? money(average.round())
+                              : '${average.toStringAsPrecision(6)} ₫',
+                        ),
+                      if (p.tracksHoldingProfit)
+                        metric(
+                          'Lãi/lỗ chưa thực hiện',
+                          hidden
+                              ? '••••••'
+                              : InvestmentReport.holdingProfitLabel(p),
+                          color: hidden || profit == null || profit == 0
+                              ? null
+                              : profit > 0
+                              ? colors.primary
+                              : colors.error,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -344,7 +692,9 @@ class AssetOneProfilePage extends StatelessWidget {
     required this.email,
     required this.isGuest,
     required this.onSignOut,
+    this.onDeleteAccount,
     this.onOpenAccounts,
+    this.api,
   });
 
   final PortfolioStore store;
@@ -352,7 +702,9 @@ class AssetOneProfilePage extends StatelessWidget {
   final String email;
   final bool isGuest;
   final VoidCallback onSignOut;
+  final VoidCallback? onDeleteAccount;
   final VoidCallback? onOpenAccounts;
+  final ApiClient? api;
 
   @override
   Widget build(BuildContext context) {
@@ -365,13 +717,21 @@ class AssetOneProfilePage extends StatelessWidget {
           Card(
             child: ListTile(
               contentPadding: const EdgeInsets.all(16),
-              leading: const CircleAvatar(
-                backgroundColor: AppColors.accent,
-                foregroundColor: AppColors.background,
+              leading: CircleAvatar(
+                backgroundColor: Theme.of(context).colorScheme.primary,
+                foregroundColor: Theme.of(context).colorScheme.onPrimary,
                 child: Icon(Icons.person_outline),
               ),
-              title: Text(isGuest ? 'Khách' : name),
-              subtitle: Text(isGuest ? 'Danh mục trải nghiệm' : email),
+              title: Text(
+                isGuest ? (store.isDemo ? 'Khách' : 'Sổ cá nhân') : name,
+              ),
+              subtitle: Text(
+                isGuest
+                    ? (store.isDemo
+                          ? 'Danh mục trải nghiệm'
+                          : 'Chỉ trên thiết bị này · Không có mật khẩu')
+                    : email,
+              ),
             ),
           ),
           const SizedBox(height: 16),
@@ -410,6 +770,27 @@ class AssetOneProfilePage extends StatelessWidget {
           Card(
             child: Column(
               children: [
+                ListTile(
+                  leading: const Icon(Icons.pie_chart_outline),
+                  title: const Text('Ngân sách tháng'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => openPlan(context, store),
+                ),
+                if (!isGuest && api != null)
+                  ListTile(
+                    leading: const Icon(Icons.cloud_sync_outlined),
+                    title: const Text('Sao lưu & khôi phục'),
+                    subtitle: const Text(
+                      'Lưu danh mục lên máy chủ khi bạn chọn',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => BackupPage(store: store, api: api!),
+                      ),
+                    ),
+                  ),
                 if (onOpenAccounts != null) ...[
                   ListTile(
                     leading: const Icon(Icons.account_balance_wallet_outlined),
@@ -429,7 +810,8 @@ class AssetOneProfilePage extends StatelessWidget {
                   ),
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
-                      builder: (context) => AssetOneRemindersPage(store: store),
+                      builder: (context) =>
+                          AssetOneRemindersPage(store: store, api: api),
                     ),
                   ),
                 ),
@@ -440,8 +822,21 @@ class AssetOneProfilePage extends StatelessWidget {
           OutlinedButton.icon(
             onPressed: store.busy ? null : onSignOut,
             icon: const Icon(Icons.logout),
-            label: Text(isGuest ? 'Thoát chế độ khách' : 'Đăng xuất'),
+            label: Text(
+              isGuest
+                  ? (store.isDemo ? 'Thoát chế độ khách' : 'Đóng sổ cá nhân')
+                  : 'Đăng xuất',
+            ),
           ),
+          if (onDeleteAccount != null)
+            TextButton.icon(
+              onPressed: store.busy ? null : onDeleteAccount,
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Xóa tài khoản'),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+            ),
         ],
       ),
     );
@@ -449,7 +844,8 @@ class AssetOneProfilePage extends StatelessWidget {
 }
 
 class AssetOneRemindersPage extends StatelessWidget {
-  const AssetOneRemindersPage({super.key, required this.store});
+  const AssetOneRemindersPage({super.key, required this.store, this.api});
+  final ApiClient? api;
 
   final PortfolioStore store;
 
@@ -493,12 +889,41 @@ class AssetOneRemindersPage extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       TextButton.icon(
+                        onPressed: () => Navigator.push<void>(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => PortfolioPositionPage(
+                              store: store,
+                              positionId: reminder.positionId,
+                              verificationApi: api,
+                            ),
+                          ),
+                        ),
+                        icon: const Icon(Icons.open_in_new),
+                        label: const Text('Mở hồ sơ'),
+                      ),
+                      TextButton.icon(
                         onPressed: store.busy
                             ? null
-                            : () => _saveChange(
-                                context,
-                                () => store.dismissReminder(reminder.id),
-                              ),
+                            : () => _saveChange(context, () async {
+                                await store.dismissReminder(reminder.id);
+                                if (context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(
+                                      content: const Text('Đã ẩn lời nhắc'),
+                                      action: SnackBarAction(
+                                        label: 'Hoàn tác',
+                                        onPressed: () => _saveChange(
+                                          context,
+                                          () => store.restoreReminder(
+                                            reminder.id,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }
+                              }),
                         icon: const Icon(Icons.check),
                         label: const Text('Đánh dấu đã xem'),
                       ),
@@ -528,7 +953,11 @@ class _EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 32, color: AppColors.mutedForeground),
+            Icon(
+              icon,
+              size: 32,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
             const SizedBox(height: 12),
             Text(
               title,

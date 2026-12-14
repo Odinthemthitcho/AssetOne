@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../features/assets/presentation/controllers/assets_controller.dart';
 import '../../features/auth/data/local_auth.dart';
 import '../../features/auth/presentation/pages/access_flow.dart';
+import '../../features/auth/presentation/pages/delete_account_page.dart';
 import '../di/app_dependencies.dart';
 import 'portfolio_shell.dart';
 
@@ -19,11 +20,13 @@ class AssetOneRoot extends StatefulWidget {
 
 class _AssetOneRootState extends State<AssetOneRoot> {
   static const _introKey = 'intro.v1';
+  static const _pendingErasureKey = 'account.erase.pending';
 
   LocalProfile? _profile;
   AssetsController? _assetsController;
   bool _loading = true;
   bool _seenIntro = false;
+  bool _deleting = false;
   String? _error;
 
   AppDependencies get _deps => widget.dependencies;
@@ -31,7 +34,17 @@ class _AssetOneRootState extends State<AssetOneRoot> {
   @override
   void initState() {
     super.initState();
+    _deps.sessionExpired.addListener(_expired);
     _start();
+  }
+
+  void _expired() {
+    if (!mounted || _deleting || _profile?.isGuest != false) return;
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _closeProfile();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Phiên đã hết hạn. Hãy đăng nhập lại.')),
+    );
   }
 
   AssetsController? _createAssetsController(LocalProfile? profile) {
@@ -46,7 +59,16 @@ class _AssetOneRootState extends State<AssetOneRoot> {
   Future<void> _start() async {
     await _perform(() async {
       final seen = await _deps.storage.read(_introKey) == 'seen';
-      final restored = await _deps.auth.restore();
+      var restored = await _deps.auth.restore();
+      final pending = await _deps.storage.read(_pendingErasureKey);
+      if (pending != null) {
+        await _deps.portfolio.eraseProfile(pending);
+        if (restored?.id == pending) {
+          await _deps.auth.clearDeletedSession();
+          restored = null;
+        }
+        await _deps.storage.delete(_pendingErasureKey);
+      }
 
       if (restored != null) {
         await _deps.portfolio.open(restored.id);
@@ -95,24 +117,27 @@ class _AssetOneRootState extends State<AssetOneRoot> {
     if (mounted) setState(() => _seenIntro = true);
   });
 
-  Future<void> _enter(LocalProfile profile) => _perform(() async {
-    await _deps.portfolio.open(
-      profile.isGuest && !_deps.config.useDemoData ? 'guest-local' : profile.id,
-      seedDemo: profile.isGuest && _deps.config.useDemoData,
-    );
+  Future<void> _enter(LocalProfile profile, {bool local = false}) =>
+      _perform(() async {
+        await _deps.portfolio.open(
+          profile.isGuest && (local || !_deps.config.useDemoData)
+              ? 'guest-local'
+              : profile.id,
+          seedDemo: profile.isGuest && !local && _deps.config.useDemoData,
+        );
 
-    final nextController = _createAssetsController(profile);
-    if (!mounted) {
-      nextController?.dispose();
-      return;
-    }
+        final nextController = _createAssetsController(profile);
+        if (!mounted) {
+          nextController?.dispose();
+          return;
+        }
 
-    _assetsController?.dispose();
-    setState(() {
-      _profile = profile;
-      _assetsController = nextController;
-    });
-  });
+        _assetsController?.dispose();
+        setState(() {
+          _profile = profile;
+          _assetsController = nextController;
+        });
+      });
 
   Future<void> _openAccess(AccessMode mode) async {
     final profile = await Navigator.of(context).push<LocalProfile>(
@@ -125,17 +150,71 @@ class _AssetOneRootState extends State<AssetOneRoot> {
   }
 
   Future<void> _signOut() => _perform(() async {
-    await _deps.auth.signOut();
+    final revoked = _profile?.isGuest == true || await _deps.auth.signOut();
+    if (!mounted) return;
+    _closeProfile();
+    if (!revoked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Đã đăng xuất trên máy. Máy chủ chưa xác nhận thu hồi phiên.',
+          ),
+        ),
+      );
+    }
+  });
 
+  void _closeProfile() {
     _assetsController?.dispose();
     _assetsController = null;
     _deps.portfolio.close();
+    setState(() => _profile = null);
+  }
 
-    if (mounted) setState(() => _profile = null);
-  });
+  Future<void> _openDeleteAccount() async {
+    final profile = _profile;
+    if (profile == null || profile.isGuest) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => DeleteAccountPage(
+          onDelete: (password) => _deleteAccount(profile.id, password),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deleteAccount(String id, String password) async {
+    _deleting = true;
+    try {
+      await _deps.auth.deleteAccount(password);
+      await _eraseDeletedProfile(id);
+    } finally {
+      _deleting = false;
+      if (!_deps.auth.hasSession) _expired();
+    }
+  }
+
+  Future<void> _eraseDeletedProfile(String id) async {
+    var message = 'Đã xóa tài khoản và sổ trên thiết bị.';
+    try {
+      await _deps.storage.write(_pendingErasureKey, id);
+      await _deps.portfolio.eraseProfile(id);
+      await _deps.auth.clearDeletedSession();
+      await _deps.storage.delete(_pendingErasureKey);
+    } catch (_) {
+      message =
+          'Đã xóa tài khoản trên máy chủ. Mở lại ứng dụng để kiểm tra sổ trên máy.';
+    }
+    if (!mounted) return;
+    _closeProfile();
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
 
   @override
   void dispose() {
+    _deps.sessionExpired.removeListener(_expired);
     _assetsController?.dispose();
     super.dispose();
   }
@@ -173,7 +252,9 @@ class _AssetOneRootState extends State<AssetOneRoot> {
         profile: profile,
         demo: _deps.portfolio.isDemo,
         assetsController: _assetsController,
+        verificationApi: profile.isGuest ? null : _deps.apiClient,
         onSignOut: _signOut,
+        onDeleteAccount: profile.isGuest ? null : _openDeleteAccount,
       );
     }
 
@@ -182,6 +263,9 @@ class _AssetOneRootState extends State<AssetOneRoot> {
             onLogin: () => _openAccess(AccessMode.login),
             onRegister: () => _openAccess(AccessMode.register),
             onExplore: () => _enter(LocalProfile.guest),
+            onUseLocal: _deps.config.useDemoData
+                ? () => _enter(LocalProfile.guest, local: true)
+                : null,
           )
         : AssetOneIntro(onFinish: _finishIntro);
   }
