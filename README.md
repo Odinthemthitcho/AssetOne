@@ -1,4 +1,4 @@
-# AssetOne Pro
+# AssetOne 
 
 Ứng dụng Flutter tiếng Việt để theo dõi danh mục tài sản, tài khoản tiền, thu chi và dư nợ. Sổ được lưu trên thiết bị, có tùy chọn sao lưu qua API Node.js và SQL Server. Bản phát triển hỗ trợ **Dùng ngay trên máy** và **Xem dữ liệu mẫu**.
 
